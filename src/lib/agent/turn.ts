@@ -23,6 +23,9 @@ import { buildCustomerProfile } from "./customer/profile";
 
 export type AgentSender = (input: { to: string | Recipient; body: string; replyTo?: string }) => Promise<{ wamid: string | null }>;
 
+/** Lo que ve el cliente cuando la IA escala a un humano. */
+export const MENSAJE_ESCALADO = "Permíteme un momento 🙏 Un compañero del equipo continúa contigo enseguida para ayudarte.";
+
 const HISTORY_LIMIT = Number(process.env.AGENT_HISTORY_LIMIT ?? 10);
 
 /**
@@ -186,7 +189,7 @@ export async function runAgentTurn(
 
     if (res.status === "escalated") {
       // 1) Aviso amable al cliente (no lo dejamos en silencio).
-      const handoff = "Permíteme un momento 🙏 Un compañero del equipo continúa contigo enseguida para ayudarte.";
+      const handoff = MENSAJE_ESCALADO;
       const sent = await deps.sender({ to: deps.to, body: handoff, replyTo: lastInboundWamid });
       await recordOutboundMessage(db, {
         orgId, conversationId, wamid: sent.wamid, type: "text", body: handoff,

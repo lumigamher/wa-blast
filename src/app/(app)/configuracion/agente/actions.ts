@@ -1,7 +1,10 @@
 "use server";
 import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { setAgentTool, updateAgentConfig, saveCalendar, saveCatalog, addProduct, deleteProduct, setProductAvailable, setProductsAvailable, saveShipping, updateProductDims } from "@/lib/agent/admin";
 import { requireOrg } from "@/lib/auth/session";
+import { simulateAgentTurn } from "@/lib/agent/simulate";
+import { HISTORIAL_MAX, type SimMensaje, type SimRespuesta } from "@/lib/agent/simulate-shared";
 import { db } from "@/lib/db/client";
 import type { CatalogInput } from "@/lib/agent/admin";
 import { getShippingConfig, type ShippingConfig } from "@/lib/agent/integrations/shipping/config";
@@ -367,4 +370,22 @@ export async function updateProductDimsAction(
   }
   revalidatePath("/configuracion/agente/catalogo");
   return { ok: true };
+}
+
+const historialSimulado = z
+  .array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().trim().min(1).max(4000) }))
+  .min(1)
+  .max(HISTORIAL_MAX);
+
+/** Un turno del simulador: el agente responde como en WhatsApp, sin enviar ni guardar nada. */
+export async function simulateAgentAction(historial: SimMensaje[]): Promise<SimRespuesta> {
+  const { orgId } = await requireOrg();
+  const parsed = historialSimulado.safeParse(historial);
+  if (!parsed.success) return { ok: false, error: "La conversación de prueba no es válida" };
+  try {
+    return await simulateAgentTurn(db, orgId, parsed.data);
+  } catch (e) {
+    console.error("[simulador del agente]", e);
+    return { ok: false, error: "No se pudo correr la prueba. Intenta de nuevo." };
+  }
 }

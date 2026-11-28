@@ -69,6 +69,71 @@ async function fetchImageBytes(
   }
 }
 
+/**
+ * Resuelve el producto y la foto que se enviaría. Lo usa la herramienta real y
+ * el simulador del agente (que muestra la foto sin mandarla por WhatsApp).
+ */
+export async function resolverFotoProducto(
+  args: unknown,
+  ctx: { db: DB; orgId: string },
+): Promise<
+  | { product: { name: string; priceCop: number; description?: string | null }; url: string; caption: string }
+  | { error: string }
+> {
+  const { productId, query, variantLabel } = schema.parse(args);
+
+  // 1. Load catalog config
+  const cfg = await getCatalogConfig(ctx.db, ctx.orgId);
+  if (!cfg) {
+    return { error: "Catálogo no configurado" };
+  }
+
+  const provider = getCatalogProvider({
+    provider: cfg.provider,
+    db: ctx.db,
+    orgId: ctx.orgId,
+    credentials: cfg.credentials,
+    config: cfg.config,
+  });
+
+  // 2. Resolve product
+  let product;
+  if (productId) {
+    product = await provider.get(productId);
+  } else if (query) {
+    const results = await provider.search({ query, limit: 1 });
+    product = results[0] ?? null;
+  } else {
+    return { error: "Indica el producto" };
+  }
+
+  if (!product) {
+    return { error: "Producto no encontrado" };
+  }
+
+  // 3. Pick image
+  if (!product.images || product.images.length === 0) {
+    return { error: "El producto no tiene fotos" };
+  }
+
+  let selectedImage = product.images[0];
+
+  // If variant label is specified, try to find matching image
+  if (variantLabel && product.variants) {
+    const variant = product.variants.find(
+      (v) => v.label.toLowerCase().includes(variantLabel.toLowerCase()),
+    );
+    if (variant) {
+      const variantImage = product.images.find((img) => img.variantId === variant.id);
+      if (variantImage) {
+        selectedImage = variantImage;
+      }
+    }
+  }
+
+  return { product, url: selectedImage.url, caption: buildCaption(product, variantLabel) };
+}
+
 export const enviarFotoProducto: AgentTool = {
   name: "enviar_foto_producto",
   description:
@@ -84,59 +149,12 @@ export const enviarFotoProducto: AgentTool = {
   },
   escalates: false,
   async run(args, ctx) {
-    const { productId, query, variantLabel } = schema.parse(args);
-
-    // 1. Load catalog config
-    const cfg = await getCatalogConfig(ctx.db, ctx.orgId);
-    if (!cfg) {
-      return { ok: false, error: "Catálogo no configurado" };
-    }
-
-    const provider = getCatalogProvider({
-      provider: cfg.provider,
-      db: ctx.db,
-      orgId: ctx.orgId,
-      credentials: cfg.credentials,
-      config: cfg.config,
-    });
-
-    // 2. Resolve product
-    let product;
-    if (productId) {
-      product = await provider.get(productId);
-    } else if (query) {
-      const results = await provider.search({ query, limit: 1 });
-      product = results[0] ?? null;
-    } else {
-      return { ok: false, error: "Indica el producto" };
-    }
-
-    if (!product) {
-      return { ok: false, error: "Producto no encontrado" };
-    }
-
-    // 3. Pick image
-    if (!product.images || product.images.length === 0) {
-      return { ok: false, error: "El producto no tiene fotos" };
-    }
-
-    let selectedImage = product.images[0];
-
-    // If variant label is specified, try to find matching image
-    if (variantLabel && product.variants) {
-      const variant = product.variants.find(
-        (v) => v.label.toLowerCase().includes(variantLabel.toLowerCase()),
-      );
-      if (variant) {
-        const variantImage = product.images.find((img) => img.variantId === variant.id);
-        if (variantImage) {
-          selectedImage = variantImage;
-        }
-      }
-    }
+    const foto = await resolverFotoProducto(args, ctx);
+    if ("error" in foto) return { ok: false, error: foto.error };
+    const { url, caption } = foto;
 
     // 4. Fetch image bytes
-    const imageBytesResult = await fetchImageBytes(ctx.db, ctx.orgId, selectedImage.url);
+    const imageBytesResult = await fetchImageBytes(ctx.db, ctx.orgId, url);
     if (!imageBytesResult) {
       return { ok: false, error: "No pude obtener la imagen" };
     }
@@ -170,7 +188,6 @@ export const enviarFotoProducto: AgentTool = {
     }
 
     // 7. Send media with caption including product info
-    const caption = buildCaption(product, variantLabel);
     const sendResult = await sendMedia(settings, {
       to: recipientFrom(convRow),
       kind: "image",
