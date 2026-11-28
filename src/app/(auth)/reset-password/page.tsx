@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth/client";
 
@@ -138,11 +139,11 @@ function Reset({ token }: { token: string }) {
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="pw">Contraseña (mín. 8)</Label>
-        <Input
+        <PasswordInput
           id="pw"
           required
           minLength={8}
-          type="password"
+          autoComplete="new-password"
           value={pw}
           onChange={(e) => setPw(e.target.value)}
         />
