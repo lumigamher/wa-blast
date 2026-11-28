@@ -32,6 +32,19 @@ export async function addPaymentMethod(
   });
 }
 
+export async function updatePaymentMethod(
+  db: DB,
+  orgId: string,
+  id: string,
+  input: { type: PaymentType; label: string; details: string },
+): Promise<void> {
+  if (!input.label.trim()) throw new Error("Etiqueta requerida");
+  await db
+    .update(paymentMethods)
+    .set({ type: input.type, label: input.label.trim(), details: (input.details ?? "").trim() })
+    .where(and(eq(paymentMethods.id, id), eq(paymentMethods.orgId, orgId)));
+}
+
 export async function setPaymentMethodEnabled(
   db: DB,
   orgId: string,

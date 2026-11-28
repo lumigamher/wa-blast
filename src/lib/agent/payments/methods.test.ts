@@ -7,6 +7,7 @@ import {
   listPaymentMethods,
   setPaymentMethodEnabled,
   setPaymentMethodQr,
+  updatePaymentMethod,
 } from "./methods";
 
 async function seed(db: ReturnType<typeof makeTestDb>["db"]) {
@@ -152,5 +153,29 @@ describe("payment methods", () => {
     await setPaymentMethodQr(db, "o1", method.id, null);
     const cleared = await listPaymentMethods(db, "o1");
     expect(cleared[0].qrMediaAssetId).toBeNull();
+  });
+
+  it("updatePaymentMethod cambia tipo, etiqueta y detalles, solo en su org", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.insert(organization).values({ id: "o2", name: "o2", slug: "o2", createdAt: new Date() });
+    await addPaymentMethod(db, "o1", { type: "nequi", label: "Nequi viejo", details: "311 555 0142" });
+    const [m] = await listPaymentMethods(db, "o1");
+    await updatePaymentMethod(db, "o1", m.id, { type: "bre_b", label: "  Llave Bre-B  ", details: " @luladev " });
+    const [after] = await listPaymentMethods(db, "o1");
+    expect(after).toMatchObject({ type: "bre_b", label: "Llave Bre-B", details: "@luladev", enabled: true });
+    // Otra org no puede tocarlo.
+    await updatePaymentMethod(db, "o2", m.id, { type: "nequi", label: "Hack", details: "x" });
+    expect((await listPaymentMethods(db, "o1"))[0].label).toBe("Llave Bre-B");
+  });
+
+  it("updatePaymentMethod exige etiqueta", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await addPaymentMethod(db, "o1", { type: "nequi", label: "Nequi", details: "" });
+    const [m] = await listPaymentMethods(db, "o1");
+    await expect(updatePaymentMethod(db, "o1", m.id, { type: "nequi", label: " ", details: "" })).rejects.toThrow(
+      "Etiqueta requerida",
+    );
   });
 });

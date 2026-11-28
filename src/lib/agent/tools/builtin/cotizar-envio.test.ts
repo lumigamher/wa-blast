@@ -228,4 +228,56 @@ describe("cotizar_envio", () => {
       expect(data.opciones[0].priceCop).toBe(12000);
     }
   });
+
+  describe("sin pedido en Lula (la compra se hace en la tienda)", () => {
+    const manual = () =>
+      saveShippingConfig(db, "o1", {
+        provider: "manual",
+        credentials: {},
+        config: { rates: [{ maxWeightKg: 5, priceCop: 12000, deliveryDays: 3 }] },
+      });
+
+    it("cotiza con el paquete por defecto y el valor que diga el agente", async () => {
+      await manual();
+      await db.delete(orders);
+      const res = await cotizarEnvio.run(
+        { ciudadDestino: "Bogotá", valorDeclaradoCop: 89000 },
+        { db, orgId: "o1", conversationId: "c1" },
+      );
+      expect(res.ok).toBe(true);
+      if (res.ok) expect((res.data as { opciones: Array<{ priceCop: number }> }).opciones[0].priceCop).toBe(12000);
+    });
+
+    it("sin valor declarado pide el precio de lo que se va a enviar", async () => {
+      await manual();
+      await db.delete(orders);
+      const res = await cotizarEnvio.run({ ciudadDestino: "Bogotá" }, { db, orgId: "o1", conversationId: "c1" });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toMatch(/valor/i);
+    });
+  });
+
+  describe("con Envia", () => {
+    const envia = () =>
+      saveShippingConfig(db, "o1", {
+        provider: "envia",
+        credentials: { apiKey: "llave" },
+        config: { originCityCode: "11001000", originState: "DC" },
+      });
+
+    it("una ciudad repetida en varios departamentos: pide cuál antes de cotizar", async () => {
+      await envia();
+      const res = await cotizarEnvio.run({ ciudadDestino: "Barbosa" }, { db, orgId: "o1", conversationId: "c1" });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toMatch(/Antioquia.*Santander|Santander.*Antioquia/);
+    });
+
+    it("una ciudad que no existe: lo dice claro", async () => {
+      await envia();
+      const res = await cotizarEnvio.run({ ciudadDestino: "Springfield" }, { db, orgId: "o1", conversationId: "c1" });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toMatch(/no encontré/i);
+    });
+  });
 });
+

@@ -17,6 +17,9 @@ import {
 import { saveShippingAction } from "../actions";
 import type { ShippingConfig } from "@/lib/agent/integrations/shipping/config";
 import type { MipaqueteCity } from "@/lib/agent/integrations/shipping/mipaquete";
+import { TRANSPORTADORAS_POR_DEFECTO } from "@/lib/agent/integrations/shipping/envia";
+
+type Provider = "mipaquete" | "envia" | "manual";
 
 export function AgentShipping({
   provider,
@@ -25,13 +28,17 @@ export function AgentShipping({
   volumetricFactor,
   hasApiKey,
   ratesJson,
+  carriers,
+  sandbox,
 }: {
-  provider: "mipaquete" | "manual";
+  provider: Provider;
   originCityName: string;
   originCityCode: string;
   volumetricFactor: number;
   hasApiKey: boolean;
   ratesJson: string;
+  carriers: string;
+  sandbox: boolean;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -42,7 +49,11 @@ export function AgentShipping({
     originCityCode,
     volumetricFactor,
     ratesJson,
+    carriers,
+    sandbox,
   });
+  // La llave guardada solo cuenta si es del proveedor elegido.
+  const tieneLlave = hasApiKey && values.provider === provider;
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<MipaqueteCity[]>([]);
@@ -94,9 +105,19 @@ export function AgentShipping({
     e.preventDefault();
 
     // Validate provider-specific requirements
-    if (values.provider === "mipaquete" && !values.apiKey && !hasApiKey) {
+    if (values.provider === "mipaquete" && !values.apiKey && !tieneLlave) {
       toast.error("Pega tu API key de Mipaquete para guardar");
       return;
+    }
+    if (values.provider === "envia") {
+      if (!values.apiKey && !tieneLlave) {
+        toast.error("Pega tu llave de Envia para guardar");
+        return;
+      }
+      if (!values.originCityName.trim()) {
+        toast.error("Escribe la ciudad de donde salen los paquetes");
+        return;
+      }
     }
 
     // Validate rates if manual provider
@@ -116,14 +137,23 @@ export function AgentShipping({
     startTransition(async () => {
       try {
         const config: ShippingConfig = {
-          provider: values.provider as "mipaquete" | "manual",
+          provider: values.provider,
           credentials:
-            values.provider === "mipaquete" && values.apiKey ? { apiKey: values.apiKey.trim() } : {},
+            values.provider !== "manual" && values.apiKey ? { apiKey: values.apiKey.trim() } : {},
           config: {
             originCityName: values.originCityName || undefined,
-            originCityCode: values.originCityCode || undefined,
+            originCityCode: values.provider === "mipaquete" ? values.originCityCode || undefined : undefined,
             volumetricFactor: values.volumetricFactor || 2500,
             rates: values.provider === "manual" ? JSON.parse(values.ratesJson) : undefined,
+            ...(values.provider === "envia"
+              ? {
+                  carriers: values.carriers
+                    .split(",")
+                    .map((c) => c.trim())
+                    .filter(Boolean),
+                  sandbox: values.sandbox,
+                }
+              : {}),
           },
         };
 
@@ -158,7 +188,7 @@ export function AgentShipping({
             <Select
               value={values.provider}
               onValueChange={(v) => {
-                if (v === "mipaquete" || v === "manual") {
+                if (v === "mipaquete" || v === "envia" || v === "manual") {
                   setValues({ ...values, provider: v });
                 }
               }}
@@ -167,6 +197,7 @@ export function AgentShipping({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="envia">Envia</SelectItem>
                 <SelectItem value="mipaquete">Mipaquete</SelectItem>
                 <SelectItem value="manual">Tabla manual</SelectItem>
               </SelectContent>
@@ -183,6 +214,11 @@ export function AgentShipping({
               placeholder="Bogotá"
               disabled={isPending}
             />
+            {values.provider === "envia" && (
+              <p className="text-xs text-muted-foreground">
+                De donde salen los paquetes. Si el nombre se repite, escribe «ciudad, departamento». Al guardar se busca su código DANE en Envia.
+              </p>
+            )}
           </div>
 
           {/* Buscador de ciudad (solo Mipaquete) */}
@@ -269,24 +305,54 @@ export function AgentShipping({
             </p>
           </div>
 
-          {/* API key (solo Mipaquete) */}
-          {values.provider === "mipaquete" && (
+          {/* Llave del proveedor */}
+          {values.provider !== "manual" && (
             <div className="space-y-1.5">
-              <Label htmlFor="apiKey">API key de Mipaquete</Label>
+              <Label htmlFor="apiKey">{values.provider === "envia" ? "Llave de Envia" : "API key de Mipaquete"}</Label>
               <Input
                 id="apiKey"
                 type="password"
                 value={values.apiKey}
                 onChange={(e) => setValues({ ...values, apiKey: e.target.value })}
-                placeholder={hasApiKey ? "•••• (guardada)" : "Ingresa tu API key"}
+                placeholder={tieneLlave ? "•••• (guardada)" : "Ingresa tu API key"}
                 disabled={isPending}
+                autoComplete="off"
               />
-              {hasApiKey && (
+              {tieneLlave && (
                 <p className="text-xs text-muted-foreground">
                   API key configurada. Déjalo vacío para mantener la existente, o pega una nueva para actualizar.
                 </p>
               )}
             </div>
+          )}
+
+          {/* Transportadoras y modo pruebas (solo Envia) */}
+          {values.provider === "envia" && (
+            <>
+              <div className="space-y-1.5">
+                <Label htmlFor="carriers">Transportadoras</Label>
+                <Input
+                  id="carriers"
+                  value={values.carriers}
+                  onChange={(e) => setValues({ ...values, carriers: e.target.value })}
+                  placeholder={TRANSPORTADORAS_POR_DEFECTO.join(", ")}
+                  disabled={isPending}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Nombres de Envia separados por coma. Vacío: {TRANSPORTADORAS_POR_DEFECTO.join(", ")}.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={values.sandbox}
+                  onChange={(e) => setValues({ ...values, sandbox: e.target.checked })}
+                  disabled={isPending}
+                  className="size-4"
+                />
+                Modo pruebas de Envia (tarifas simuladas, llave de pruebas)
+              </label>
+            </>
           )}
 
           {/* Tarifas (solo manual) */}

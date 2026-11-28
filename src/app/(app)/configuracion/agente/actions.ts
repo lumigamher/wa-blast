@@ -4,8 +4,9 @@ import { setAgentTool, updateAgentConfig, saveCalendar, saveCatalog, addProduct,
 import { requireOrg } from "@/lib/auth/session";
 import { db } from "@/lib/db/client";
 import type { CatalogInput } from "@/lib/agent/admin";
-import type { ShippingConfig } from "@/lib/agent/integrations/shipping/config";
-import { addPaymentMethod, setPaymentMethodEnabled, deletePaymentMethod, setPaymentMethodQr } from "@/lib/agent/payments/methods";
+import { getShippingConfig, type ShippingConfig } from "@/lib/agent/integrations/shipping/config";
+import { ubicarOrigen } from "@/lib/agent/integrations/shipping/envia";
+import { addPaymentMethod, updatePaymentMethod, setPaymentMethodEnabled, deletePaymentMethod, setPaymentMethodQr } from "@/lib/agent/payments/methods";
 import type { PaymentType } from "@/lib/agent/payments/methods";
 import { addVariant, deleteVariant, setVariantAvailable } from "@/lib/agent/catalog/variants";
 import { addImageUrl, deleteImage } from "@/lib/agent/catalog/images";
@@ -92,6 +93,8 @@ export async function deleteProductAction(productId: string): Promise<{ ok: true
   return { ok: true };
 }
 
+const TIPOS_DE_PAGO: PaymentType[] = ["nequi", "daviplata", "bre_b", "transferencia", "link"];
+
 export async function addPaymentMethodAction(input: {
   type: string;
   label: string;
@@ -99,11 +102,31 @@ export async function addPaymentMethodAction(input: {
 }): Promise<{ ok: true } | { error: string }> {
   const { orgId } = await requireOrg();
   try {
-    const validTypes: PaymentType[] = ["nequi", "daviplata", "bre_b", "transferencia", "link"];
-    if (!validTypes.includes(input.type as PaymentType)) {
+    if (!TIPOS_DE_PAGO.includes(input.type as PaymentType)) {
       return { error: "Tipo de medio de pago inválido" };
     }
     await addPaymentMethod(db, orgId, {
+      type: input.type as PaymentType,
+      label: input.label,
+      details: input.details,
+    });
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Error" };
+  }
+  revalidatePath("/configuracion/agente");
+  return { ok: true };
+}
+
+export async function updatePaymentMethodAction(
+  id: string,
+  input: { type: string; label: string; details: string },
+): Promise<{ ok: true } | { error: string }> {
+  const { orgId } = await requireOrg();
+  try {
+    if (!TIPOS_DE_PAGO.includes(input.type as PaymentType)) {
+      return { error: "Tipo de medio de pago inválido" };
+    }
+    await updatePaymentMethod(db, orgId, id, {
       type: input.type as PaymentType,
       label: input.label,
       details: input.details,
@@ -302,6 +325,28 @@ export async function downloadProductsTemplateAction(): Promise<{ base64: string
 export async function saveShippingAction(input: ShippingConfig): Promise<{ ok: true } | { error: string }> {
   const { orgId } = await requireOrg();
   try {
+    const actual = await getShippingConfig(db, orgId);
+    // La llave guardada de otro proveedor no sirve para este (y no se le manda).
+    if (input.provider !== "manual" && !input.credentials.apiKey && actual?.provider !== input.provider) {
+      return { error: `Pega la llave de ${input.provider === "envia" ? "Envia" : "Mipaquete"} para guardar` };
+    }
+    if (input.provider === "envia") {
+      const ciudad = String(input.config.originCityName ?? "");
+      const sandbox = input.config.sandbox === true;
+      const previo = actual?.provider === "envia" ? actual.config : null;
+      // Solo se vuelve a ubicar el origen si cambió: así un Envia lento no impide guardar lo demás.
+      const igual =
+        previo &&
+        previo.originCityName === ciudad &&
+        (previo.sandbox === true) === sandbox &&
+        typeof previo.originCityCode === "string" &&
+        typeof previo.originState === "string";
+      const origen = igual
+        ? { originCityName: ciudad, originCityCode: previo.originCityCode, originState: previo.originState }
+        : await ubicarOrigen(ciudad, { sandbox });
+      if ("error" in origen) return { error: origen.error };
+      input = { ...input, config: { ...input.config, ...origen } };
+    }
     await saveShipping(db, orgId, input);
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Error" };

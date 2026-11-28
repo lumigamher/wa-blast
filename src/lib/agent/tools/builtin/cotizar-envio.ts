@@ -4,48 +4,70 @@ import { products, productVariants } from "@/lib/db/schema";
 import { getShippingConfig } from "@/lib/agent/integrations/shipping/config";
 import { getShippingProvider } from "@/lib/agent/integrations/shipping/index";
 import type { CarrierQuote } from "@/lib/agent/integrations/shipping/types";
+import { resolverDestino } from "@/lib/agent/integrations/shipping/envia";
 import { computePackage, type ComputedPackage, type PackageItem } from "@/lib/agent/shipping/package";
 import { getLatestOrderForConversation, setOrderShipping } from "@/lib/agent/catalog/orders";
 import type { AgentTool } from "../types";
 
 const schema = z.object({
   ciudadDestino: z.string().min(1),
+  departamento: z.string().optional(),
   valorDeclaradoCop: z.number().optional(),
 });
+
+/** Sin pesos ni medidas: una caja típica de accesorios, como la tienda luladev. */
+const PAQUETE_POR_DEFECTO = { weightGrams: 600, lengthCm: 30, widthCm: 15, heightCm: 6 };
 
 export const cotizarEnvio: AgentTool = {
   name: "cotizar_envio",
   description:
-    "Cotiza el envío del pedido actual a una ciudad de destino y devuelve las opciones (más barata y más rápida). Pide la ciudad de destino antes de usarla.",
+    "Cotiza el envío a una ciudad de destino y devuelve las opciones (más barata y más rápida). Si hay un pedido en la conversación cotiza ese pedido; si no, cotiza un paquete típico con el valor declarado que indiques (el precio de lo que el cliente quiere comprar). Pide la ciudad de destino antes de usarla.",
   paramsSchema: schema,
   jsonSchema: {
     type: "object",
     properties: {
       ciudadDestino: { type: "string", description: "Ciudad de destino del envío" },
+      departamento: {
+        type: "string",
+        description: "Departamento de destino (solo si la ciudad existe en varios departamentos)",
+      },
       valorDeclaradoCop: {
         type: "number",
-        description: "Valor declarado (opcional; por defecto el total del pedido)",
+        description: "Valor declarado en pesos: el precio de lo que se envía (por defecto el total del pedido)",
       },
     },
     required: ["ciudadDestino"],
   },
   escalates: false,
   async run(args, ctx) {
-    const { ciudadDestino, valorDeclaradoCop } = schema.parse(args);
+    const { ciudadDestino, departamento, valorDeclaradoCop } = schema.parse(args);
 
     const cfg = await getShippingConfig(ctx.db, ctx.orgId);
     if (!cfg) return { ok: false, error: "Envíos no configurado" };
 
-    const order = await getLatestOrderForConversation(ctx.db, ctx.orgId, ctx.conversationId);
-    if (!order) return { ok: false, error: "No hay un pedido para cotizar" };
+    if (cfg.provider === "envia") {
+      const destino = resolverDestino(ciudadDestino, departamento);
+      if (!destino)
+        return { ok: false, error: `No encontré "${ciudadDestino}" entre los municipios de Colombia. Confirma la ciudad con el cliente.` };
+      if ("ambigua" in destino)
+        return {
+          ok: false,
+          error: `"${ciudadDestino}" existe en varios departamentos (${destino.departamentos.join(", ")}). Pregunta cuál y vuelve a cotizar con el departamento.`,
+        };
+    }
 
-    let parsed: Array<{ productId: string; cantidad: number; variantId?: string }>;
+    // Sin pedido en Lula (la compra se hace en la tienda): un paquete típico con el valor que diga el agente.
+    const order = await getLatestOrderForConversation(ctx.db, ctx.orgId, ctx.conversationId);
+    if (!order && valorDeclaradoCop == null)
+      return { ok: false, error: "Indica el valor declarado (el precio de lo que el cliente quiere enviar) para cotizar." };
+
+    let parsed: Array<{ productId: string; cantidad: number; variantId?: string }> = [];
     try {
-      parsed = JSON.parse(order.itemsJson);
+      if (order) parsed = JSON.parse(order.itemsJson);
     } catch {
       return { ok: false, error: "Pedido inválido" };
     }
-    if (parsed.length === 0) return { ok: false, error: "El pedido no tiene productos" };
+    if (order && parsed.length === 0) return { ok: false, error: "El pedido no tiene productos" };
 
     const ids = parsed.map((i) => i.productId);
     const rows = await ctx.db
@@ -72,7 +94,7 @@ export const cotizarEnvio: AgentTool = {
         : [];
     const variantsById = new Map(variantRows.map((v) => [v.id, v]));
 
-    const pkgItems: PackageItem[] = [];
+    const pkgItems: PackageItem[] = order ? [] : [{ ...PAQUETE_POR_DEFECTO, quantity: 1 }];
     for (const it of parsed) {
       const p = byId.get(it.productId);
       if (!p) return { ok: false, error: "Producto del pedido no encontrado" };
@@ -133,13 +155,14 @@ export const cotizarEnvio: AgentTool = {
           ? String(cfg.config.originCityCode)
           : undefined,
         destinationCityName: ciudadDestino,
+        destinationDepartment: departamento,
         pkg: {
           pesoFacturableKg: pkg.pesoFacturableKg,
           lengthCm: pkg.dims.lengthCm,
           widthCm: pkg.dims.widthCm,
           heightCm: pkg.dims.heightCm,
         },
-        declaredValueCop: valorDeclaradoCop ?? order.totalCop,
+        declaredValueCop: valorDeclaradoCop ?? order?.totalCop ?? 0,
       });
     } catch {
       return { ok: false, error: "No pude obtener cotizaciones en este momento" };
@@ -160,7 +183,7 @@ export const cotizarEnvio: AgentTool = {
     // Persistir la cotización ofertada en el pedido (la más barata como referencia):
     // así el tablero y el detalle muestran el costo de envío aunque el flujo no
     // vuelva a pasar por guardar_direccion_envio.
-    await setOrderShipping(ctx.db, ctx.orgId, order.id, {
+    if (order) await setOrderShipping(ctx.db, ctx.orgId, order.id, {
       quoteJson: JSON.stringify({
         carrier: barata.carrier,
         service: barata.service,

@@ -11,7 +11,9 @@ export default async function EnviosPage() {
 
   return (
     <AgentShipping
-      provider={(cfg?.provider ?? "manual") as "mipaquete" | "manual"}
+      provider={(cfg?.provider ?? "manual") as "mipaquete" | "envia" | "manual"}
+      carriers={Array.isArray(cfg?.config.carriers) ? (cfg.config.carriers as unknown[]).map(String).join(", ") : ""}
+      sandbox={cfg?.config.sandbox === true}
       originCityName={String(cfg?.config.originCityName ?? "")}
       originCityCode={String(cfg?.config.originCityCode ?? "")}
       volumetricFactor={Number(cfg?.config.volumetricFactor) || 2500}

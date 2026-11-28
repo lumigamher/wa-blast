@@ -3,7 +3,7 @@
 import { useTransition, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Trash2Icon, ToggleLeftIcon, ToggleRightIcon } from "lucide-react";
+import { PencilIcon, Trash2Icon, ToggleLeftIcon, ToggleRightIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/select";
 import {
   addPaymentMethodAction,
+  updatePaymentMethodAction,
   togglePaymentMethodAction,
   deletePaymentMethodAction,
   removePaymentQrAction,
@@ -39,6 +40,12 @@ export function AgentPayments({ items }: { items: PaymentMethod[] }) {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [editId, setEditId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<{ type: string; label: string; details: string }>({
+    type: "nequi",
+    label: "",
+    details: "",
+  });
   const [form, setForm] = useState<{ type: string; label: string; details: string }>({
     type: "nequi",
     label: "",
@@ -66,6 +73,35 @@ export function AgentPayments({ items }: { items: PaymentMethod[] }) {
       } else {
         toast.success("Medio de pago agregado");
         setForm({ type: "nequi", label: "", details: "" });
+        router.refresh();
+      }
+    });
+  };
+
+  const startEdit = (method: PaymentMethod) => {
+    setDeleteId(null);
+    setEditId(method.id);
+    setEditForm({ type: method.type, label: method.label, details: method.details ?? "" });
+  };
+
+  const handleSave = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!editId) return;
+    if (!editForm.label.trim()) {
+      toast.error("La etiqueta es requerida");
+      return;
+    }
+    if (!editForm.details.trim()) {
+      toast.error("Los detalles son requeridos");
+      return;
+    }
+    startTransition(async () => {
+      const result = await updatePaymentMethodAction(editId, editForm);
+      if ("error" in result) {
+        toast.error(result.error);
+      } else {
+        toast.success("Medio de pago actualizado");
+        setEditId(null);
         router.refresh();
       }
     });
@@ -207,7 +243,65 @@ export function AgentPayments({ items }: { items: PaymentMethod[] }) {
           </p>
         ) : (
           <div className="space-y-2">
-            {items.map((method) => (
+            {items.map((method) =>
+              editId === method.id ? (
+                <form
+                  key={method.id}
+                  onSubmit={handleSave}
+                  className="space-y-3 p-3 rounded-lg border border-primary/40 bg-muted/30"
+                >
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor={`edit-type-${method.id}`}>Tipo</Label>
+                      <Select
+                        value={editForm.type}
+                        onValueChange={(value) => {
+                          if (value !== null) setEditForm({ ...editForm, type: value });
+                        }}
+                        disabled={isPending}
+                      >
+                        <SelectTrigger id={`edit-type-${method.id}`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {Object.entries(PAYMENT_TYPE_LABELS).map(([value, label]) => (
+                            <SelectItem key={value} value={value}>
+                              {label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor={`edit-label-${method.id}`}>Etiqueta</Label>
+                      <Input
+                        id={`edit-label-${method.id}`}
+                        value={editForm.label}
+                        onChange={(e) => setEditForm({ ...editForm, label: e.target.value })}
+                        disabled={isPending}
+                        autoFocus
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`edit-details-${method.id}`}>Detalles</Label>
+                    <Input
+                      id={`edit-details-${method.id}`}
+                      value={editForm.details}
+                      onChange={(e) => setEditForm({ ...editForm, details: e.target.value })}
+                      disabled={isPending}
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setEditId(null)} disabled={isPending}>
+                      Cancelar
+                    </Button>
+                    <Button type="submit" size="sm" disabled={isPending}>
+                      {isPending ? "Guardando..." : "Guardar"}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
               <div
                 key={method.id}
                 className="flex items-center justify-between gap-4 p-3 rounded-lg border border-border hover:bg-muted/50 transition-colors"
@@ -274,6 +368,17 @@ export function AgentPayments({ items }: { items: PaymentMethod[] }) {
                   <Button
                     size="sm"
                     variant="ghost"
+                    onClick={() => startEdit(method)}
+                    disabled={isPending}
+                    className="h-8 w-8 p-0"
+                    title="Editar"
+                    aria-label={`Editar ${method.label}`}
+                  >
+                    <PencilIcon className="size-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
                     onClick={() => handleToggle(method.id, method.enabled)}
                     disabled={isPending}
                     className="h-8 w-8 p-0"
@@ -306,7 +411,8 @@ export function AgentPayments({ items }: { items: PaymentMethod[] }) {
                   </Button>
                 </div>
               </div>
-            ))}
+              ),
+            )}
           </div>
         )}
       </CardContent>

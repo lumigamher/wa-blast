@@ -714,7 +714,7 @@ export const agentShipping = sqliteTable("agent_shipping", {
   orgId: text("org_id")
     .primaryKey()
     .references(() => organization.id, { onDelete: "cascade" }),
-  provider: text("provider", { enum: ["mipaquete", "manual"] })
+  provider: text("provider", { enum: ["mipaquete", "envia", "manual"] })
     .notNull()
     .default("manual"),
   credentialsEnc: text("credentials_enc"),

@@ -37,6 +37,16 @@ describe("shipping config", () => {
     expect(cfg?.config.volumetricFactor).toBe(4000); // se actualiza
   });
 
+  it("al cambiar de proveedor sin llave nueva, la del anterior se borra y no se le manda al otro", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await saveShippingConfig(db, "o1", { provider: "envia", credentials: { apiKey: "llave-envia" }, config: {} });
+    await saveShippingConfig(db, "o1", { provider: "mipaquete", credentials: {}, config: { volumetricFactor: 2500 } });
+    const cfg = await getShippingConfig(db, "o1");
+    expect(cfg?.provider).toBe("mipaquete");
+    expect(cfg?.credentials).toEqual({});
+  });
+
   it("org sin config → null", async () => {
     const { db } = makeTestDb();
     await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
