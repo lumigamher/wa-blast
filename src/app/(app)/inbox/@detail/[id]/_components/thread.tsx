@@ -13,6 +13,7 @@ import {
   MousePointerClickIcon,
   PhoneIcon,
   ReplyIcon,
+  ShoppingCartIcon,
   SmilePlusIcon,
   StickyNoteIcon,
   Zap,
@@ -89,6 +90,8 @@ function replyLabel(message: Message): string {
     case "button":
     case "flow":
       return stripWhatsAppFormat(message.body).slice(0, 80);
+    case "order":
+      return (message.body ?? "").split("\n")[0] || "Pedido del catálogo";
     default:
       return stripWhatsAppFormat(message.body).slice(0, 80) || `[${message.type}]`;
   }
@@ -1014,6 +1017,34 @@ function renderMessageContent(message: Message): React.ReactNode {
 
     case "reaction":
       return <span className="text-2xl">{message.body}</span>;
+
+    case "location":
+      return <WhatsAppText text={message.body} />;
+
+    case "order": {
+      // Primera línea: conteo y total; las demás, un producto por línea y la nota.
+      const [titulo, ...lineas] = (message.body ?? "").split("\n");
+      return (
+        <div className="min-w-56 space-y-2">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <ShoppingCartIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span>{titulo || "Pedido del catálogo"}</span>
+          </div>
+          {lineas.length > 0 && (
+            <ul className="space-y-1 border-t border-current/15 pt-2 text-sm">
+              {lineas.map((linea, i) => (
+                <li
+                  key={i}
+                  className={linea.startsWith("Nota del cliente:") ? "italic opacity-80" : undefined}
+                >
+                  {linea}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      );
+    }
 
     case "unknown":
     default:

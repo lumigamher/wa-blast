@@ -1,5 +1,7 @@
+import { leerPedido, resumenPedido } from "./order";
+
 export type ParsedInbound = {
-  type: string; // text|image|video|audio|document|sticker|reaction|interactive|flow|button|unknown
+  type: string; // text|image|video|audio|document|sticker|reaction|interactive|flow|button|location|order|unknown
   body: string | null;
   mediaId: string | null;
   mediaUrl?: string | null; // Meta ahora incluye el url del media en el webhook (lookaside, expira ~5min)
@@ -42,6 +44,10 @@ export function parseInboundMessage(msg: AnyMsg): ParsedInbound {
     const l = msg.location ?? {};
     const label = l.name || l.address || `${l.latitude}, ${l.longitude}`;
     return { type: "location", body: `📍 Ubicación: ${label}`, mediaId: null, payloadJson: raw, replyToWamid };
+  }
+  if (msg.type === "order") {
+    const pedido = leerPedido(msg);
+    if (pedido) return { type: "order", body: resumenPedido(pedido), mediaId: null, payloadJson: raw, replyToWamid };
   }
   return { type: "unknown", body: null, mediaId: null, payloadJson: raw, replyToWamid };
 }

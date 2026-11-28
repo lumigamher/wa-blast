@@ -4,9 +4,16 @@ import { makeTestDb } from "@/lib/db/test-db";
 import { campaignRecipients, campaigns, contacts, conversations, messageEvents, messages, organization, user } from "@/lib/db/schema";
 import * as store from "@/lib/inbox/store";
 import { maybeDispatchAgentTurn } from "@/lib/agent/dispatch";
+import { nombresDelCatalogo } from "@/lib/meta/catalog";
+import { getOrgSettings } from "@/lib/org/settings";
 import { handleInboundMessage, handleStatusEvent } from "./webhook-handlers";
 
 vi.mock("@/lib/agent/dispatch", () => ({ maybeDispatchAgentTurn: vi.fn(async () => {}) }));
+vi.mock("@/lib/meta/catalog", () => ({ nombresDelCatalogo: vi.fn(async () => new Map()) }));
+vi.mock("@/lib/org/settings", async (orig) => {
+  const actual = await orig<typeof import("@/lib/org/settings")>();
+  return { ...actual, getOrgSettings: vi.fn(actual.getOrgSettings) };
+});
 vi.mock("@/lib/inbox/store", async (orig) => {
   const actual = await orig<typeof import("@/lib/inbox/store")>();
   return {
@@ -232,5 +239,44 @@ describe("handleStatusEvent: reentregas", () => {
     const db = await seed();
     await Promise.all([handleStatusEvent(db, "o1", status), handleStatusEvent(db, "o1", status)]);
     expect((await camp(db)).delivered).toBe(1);
+  });
+});
+
+describe("handleInboundMessage: carrito del catálogo", () => {
+  const carrito = (id: string) => ({
+    from: "573001112233", id, timestamp: "1786000000", type: "order",
+    order: {
+      catalog_id: "cat_1",
+      product_items: [{ product_retailer_id: "variant_n", quantity: 2, item_price: 200000, currency: "COP" }],
+    },
+  });
+  const guardado = async (db: Awaited<ReturnType<typeof seed>>, wamid: string) =>
+    (await db.select().from(messages).where(eq(messages.wamid, wamid)))[0];
+
+  it("se guarda con los nombres del catálogo y el agente lo recibe", async () => {
+    const db = await seed();
+    vi.mocked(getOrgSettings).mockResolvedValueOnce({ metaAccessToken: "tok" } as Awaited<ReturnType<typeof getOrgSettings>>);
+    vi.mocked(nombresDelCatalogo).mockResolvedValueOnce(new Map([["variant_n", "Audífonos · Negro"]]));
+    await handleInboundMessage(db, "o1", carrito("wamid.cart1"), [], "Juan", identity);
+    const m = await guardado(db, "wamid.cart1");
+    expect(m?.type).toBe("order");
+    expect(m?.body).toBe("Pedido del catálogo: 2 productos, total $400.000\n2 × Audífonos · Negro = $400.000");
+    expect(nombresDelCatalogo).toHaveBeenCalledWith("tok", "cat_1", ["variant_n"]);
+    expect(maybeDispatchAgentTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("sin token queda con los códigos y no llama a Meta", async () => {
+    const db = await seed();
+    vi.mocked(getOrgSettings).mockResolvedValueOnce({ metaAccessToken: null } as Awaited<ReturnType<typeof getOrgSettings>>);
+    await handleInboundMessage(db, "o1", carrito("wamid.cart3"), [], "Juan", identity);
+    expect((await guardado(db, "wamid.cart3"))?.body).toContain("2 × variant_n = $400.000");
+    expect(nombresDelCatalogo).not.toHaveBeenCalled();
+  });
+
+  it("si la org no tiene ajustes, queda con los códigos sin romper el webhook", async () => {
+    const db = await seed();
+    await handleInboundMessage(db, "o1", carrito("wamid.cart2"), [], "Juan", identity);
+    expect((await guardado(db, "wamid.cart2"))?.body).toContain("2 × variant_n = $400.000");
+    expect(nombresDelCatalogo).not.toHaveBeenCalled();
   });
 });

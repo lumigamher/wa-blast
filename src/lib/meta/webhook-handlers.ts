@@ -3,7 +3,9 @@ import { getOrCreateConversationByIdentity, type Identity } from "@/lib/inbox/id
 import type { DB } from "@/lib/db/client";
 import { calls, campaignRecipients, campaigns, contacts, messageEvents } from "@/lib/db/schema";
 import { matchOptOut } from "@/lib/optout/match";
-import { parseInboundMessage } from "@/lib/inbox/parse-inbound";
+import { parseInboundMessage, type ParsedInbound } from "@/lib/inbox/parse-inbound";
+import { leerPedido, resumenPedido } from "@/lib/inbox/order";
+import { nombresDelCatalogo } from "@/lib/meta/catalog";
 import { recordInboundMessage, updateMessageStatusByWamid, getOrCreateConversation } from "@/lib/inbox/store";
 import { upsertReaction } from "@/lib/inbox/reactions";
 import { ensureInboundMedia } from "@/lib/media/inbound";
@@ -131,7 +133,7 @@ export async function handleInboundMessage(
       : [];
 
     // Parse message once and reuse
-    const parsed = parseInboundMessage(msg);
+    const parsed = await conNombresDelCatalogo(db, orgId, msg, parseInboundMessage(msg));
 
     // Persist inbound message to inbox. Su dedupe por wamid evita duplicar la fila si un
     // intento anterior alcanzó a insertarla; `duplicate` NO exime de replied ni del agente
@@ -184,6 +186,24 @@ export async function handleInboundMessage(
       console.error("[webhook] no se pudo liberar el claim", d);
     }
     throw e;
+  }
+}
+
+/**
+ * Un carrito del catálogo solo trae el código de cada producto: se le ponen los
+ * nombres del catálogo de Meta. Si no se puede (sin token, sin permiso, Meta
+ * lento), queda con los códigos; nunca rompe el webhook.
+ */
+async function conNombresDelCatalogo(db: DB, orgId: string, msg: Record<string, unknown>, parsed: ParsedInbound): Promise<ParsedInbound> {
+  const pedido = parsed.type === "order" ? leerPedido(msg) : null;
+  if (!pedido) return parsed;
+  try {
+    const { metaAccessToken } = await getOrgSettings(db, orgId);
+    if (!metaAccessToken) return parsed;
+    const nombres = await nombresDelCatalogo(metaAccessToken, pedido.catalogId, pedido.items.map((i) => i.retailerId));
+    return nombres.size ? { ...parsed, body: resumenPedido(pedido, nombres) } : parsed;
+  } catch {
+    return parsed;
   }
 }
 

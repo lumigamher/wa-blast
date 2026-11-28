@@ -32,7 +32,7 @@ function Request() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    await fetch("/api/auth/forget-password", {
+    await fetch("/api/auth/request-password-reset", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email, redirectTo: "/reset-password" }),
