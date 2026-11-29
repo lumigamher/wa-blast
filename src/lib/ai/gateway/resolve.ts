@@ -8,6 +8,7 @@ import type { LlmProvider } from "@/lib/agent/providers/types";
 import { makeOpenAiEmbeddingProvider } from "@/lib/agent/rag/embeddings/openai";
 import type { EmbeddingProvider } from "@/lib/agent/rag/embeddings/types";
 import { getGatewayConfig } from "./config";
+import { errorModeloCruzado } from "./model-provider";
 import { withFallbackModel } from "./with-fallback";
 
 export type ChatResolution =
@@ -35,6 +36,9 @@ export function makeOpenRouterClient(apiKey: string): OpenAI {
 export async function resolveChatProvider(db: DB, orgId: string): Promise<ChatResolution> {
   const cfg = await getGatewayConfig(db, orgId);
   if (!cfg) return { ok: false, error: "Configura tu modelo y API key en Configuración › IA." };
+  // Configuraciones viejas pueden tener un modelo de otro proveedor: mejor avisar que llamar y fallar.
+  const cruzado = errorModeloCruzado(cfg.chatProvider, cfg.chatModel, cfg.fallbackModel, { soloClaramenteAjeno: true });
+  if (cruzado) return { ok: false, error: `${cruzado} Corrígelo en Configuración › IA.` };
   if (cfg.chatProvider === "anthropic") {
     if (!cfg.anthropicKey)
       return { ok: false, error: "Falta tu API key de Anthropic. Agrégala en Configuración › IA." };

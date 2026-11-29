@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { GatewayProvider } from "@/lib/ai/gateway/config";
 import { formatContext, type ListedModel } from "@/lib/ai/gateway/list-models";
+import { errorModeloCruzado, modeloDelProveedor } from "@/lib/ai/gateway/model-provider";
 import { listModelsAction, saveGatewayAction, testGatewayAction } from "./actions";
 
 const PROVIDERS: { id: GatewayProvider; name: string; keyHint: string }[] = [
@@ -77,18 +78,24 @@ export function GatewayForm(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider]);
 
+  const cruzado = model.trim()
+    ? errorModeloCruzado(provider, model, fallbackModel)
+    : fallbackModel.trim()
+      ? errorModeloCruzado(provider, fallbackModel)?.replace("El modelo", "El modelo de respaldo") ?? null
+      : null;
+
   const save = (opts?: { thenLoadModels?: boolean }) => {
     startTransition(async () => {
+      // Guardar la llave de un proveedor nuevo antes de elegir modelo: solo va la llave.
+      const soloLlave = opts?.thenLoadModels && (!model.trim() || !!cruzado);
       const r = await saveGatewayAction({
-        chatProvider: provider,
-        chatModel: model,
+        ...(soloLlave ? {} : { chatProvider: provider, chatModel: model, fallbackModel }),
         openaiKey: keys.openai || undefined,
         anthropicKey: keys.anthropic || undefined,
         googleKey: keys.google || undefined,
         openrouterKey: keys.openrouter || undefined,
         customKey: keys.custom || undefined,
         customBaseUrl: provider === "custom" ? baseUrl : undefined,
-        fallbackModel,
       });
       if ("error" in r) {
         toast.error(r.error);
@@ -144,7 +151,12 @@ export function GatewayForm(props: {
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setProvider(p.id)}
+                  onClick={() => {
+                    setProvider(p.id);
+                    // Un modelo de otro proveedor no sirve: se limpia para elegir uno de la lista nueva.
+                    if (!modeloDelProveedor(p.id, model)) setModel("");
+                    if (fallbackModel.trim() && !modeloDelProveedor(p.id, fallbackModel)) setFallbackModel("");
+                  }}
                   className={`flex items-center justify-between rounded-lg border p-3 text-left transition-colors ${
                     active ? "border-primary bg-primary/5" : "hover:bg-muted/50"
                   }`}
@@ -320,8 +332,13 @@ export function GatewayForm(props: {
               usar respaldo.
             </p>
           </div>
+          {cruzado && (
+            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {cruzado}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button disabled={isPending || !model.trim()} onClick={() => save()}>
+            <Button disabled={isPending || !model.trim() || !!cruzado} onClick={() => save()}>
               Guardar configuración
             </Button>
             <Button variant="outline" disabled={isPending} onClick={() => test("chat")}>

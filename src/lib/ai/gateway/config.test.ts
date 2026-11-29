@@ -65,7 +65,23 @@ describe("gateway config", () => {
     const { db } = makeTestDb();
     await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
     await saveGatewayConfig(db, "o1", { openrouterKey: "sk-or-keep" });
-    await saveGatewayConfig(db, "o1", { chatProvider: "openrouter", openrouterKey: "" });
+    await saveGatewayConfig(db, "o1", { chatProvider: "openrouter", chatModel: "nvidia/nemotron-3.5-lightning", openrouterKey: "" });
     expect((await getGatewayConfig(db, "o1"))?.openrouterKey).toBe("sk-or-keep");
+  });
+
+  it("no deja guardar un modelo de otro proveedor, pero guardar solo una llave sí funciona", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await saveGatewayConfig(db, "o1", { chatProvider: "openrouter", chatModel: "nvidia/nemotron-3.5-super-vl:free", openrouterKey: "sk-or" });
+    // Cambiar solo el proveedor deja el modelo de OpenRouter con Anthropic: se rechaza.
+    await expect(saveGatewayConfig(db, "o1", { chatProvider: "anthropic" })).rejects.toThrow(/no es de Anthropic/);
+    await expect(
+      saveGatewayConfig(db, "o1", { chatProvider: "anthropic", chatModel: "claude-sonnet-4-6", fallbackModel: "nvidia/x:free" }),
+    ).rejects.toThrow(/respaldo/);
+    // La llave sola se guarda sin tocar proveedor ni modelo.
+    await saveGatewayConfig(db, "o1", { anthropicKey: "sk-ant" });
+    expect(await getGatewayConfig(db, "o1")).toMatchObject({ chatProvider: "openrouter", anthropicKey: "sk-ant" });
+    await saveGatewayConfig(db, "o1", { chatProvider: "anthropic", chatModel: "claude-sonnet-4-6", fallbackModel: "" });
+    expect(await getGatewayConfig(db, "o1")).toMatchObject({ chatProvider: "anthropic", chatModel: "claude-sonnet-4-6", fallbackModel: null });
   });
 });

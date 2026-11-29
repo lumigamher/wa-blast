@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { decrypt, encrypt } from "@/lib/crypto/encrypt";
 import type { DB } from "@/lib/db/client";
 import { aiGateway } from "@/lib/db/schema";
+import { errorModeloCruzado } from "./model-provider";
 
 export type GatewayProvider = "openai" | "anthropic" | "google" | "openrouter" | "custom";
 
@@ -66,6 +67,11 @@ export async function saveGatewayConfig(db: DB, orgId: string, patch: GatewayPat
     patch.fallbackModel !== undefined
       ? patch.fallbackModel.trim() || null
       : (existing?.fallbackModel ?? null);
+  // Solo se valida lo que se está cambiando: guardar únicamente una llave no debe
+  // fallar por un modelo que ya estaba guardado.
+  const cambiaModelo = patch.chatProvider !== undefined || patch.chatModel !== undefined || patch.fallbackModel !== undefined;
+  const cruzado = cambiaModelo ? errorModeloCruzado(chatProvider, chatModel, fallbackModel) : null;
+  if (cruzado) throw new Error(cruzado);
   const openaiKeyEnc = encOrKeep(patch.openaiKey, existing?.openaiKeyEnc);
   const anthropicKeyEnc = encOrKeep(patch.anthropicKey, existing?.anthropicKeyEnc);
   const googleKeyEnc = encOrKeep(patch.googleKey, existing?.googleKeyEnc);

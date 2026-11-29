@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
-import { organization } from "@/lib/db/schema";
+import { aiGateway, organization } from "@/lib/db/schema";
 import { saveGatewayConfig } from "./config";
 import { makeOpenRouterClient, OPENROUTER_BASE_URL, resolveChatProvider, resolveEmbeddingProvider } from "./resolve";
 
@@ -41,6 +41,7 @@ describe("gateway resolve", () => {
     await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
     await saveGatewayConfig(db, "o1", {
       chatProvider: "anthropic",
+      chatModel: "claude-haiku-4-5-20251001",
       anthropicKey: "sk-a",
       openaiKey: "sk-o",
     });
@@ -109,7 +110,21 @@ describe("gateway resolve", () => {
   it("resolveEmbeddingProvider null sin key OpenAI", async () => {
     const { db } = makeTestDb();
     await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
-    await saveGatewayConfig(db, "o1", { chatProvider: "anthropic", anthropicKey: "sk-a" });
+    await saveGatewayConfig(db, "o1", { chatProvider: "anthropic", chatModel: "claude-haiku-4-5-20251001", anthropicKey: "sk-a" });
     expect(await resolveEmbeddingProvider(db, "o1")).toBeNull();
+  });
+
+  it("una config vieja con modelo de otro proveedor no llama a la IA: explica qué corregir", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    // Así quedó guardada antes de la validación: Anthropic con modelos de OpenRouter.
+    await db.insert(aiGateway).values({
+      orgId: "o1",
+      chatProvider: "anthropic",
+      chatModel: "nvidia/nemotron-3.5-super-vl:free",
+      updatedAt: new Date(),
+    });
+    const r = await resolveChatProvider(db, "o1");
+    expect(r).toEqual({ ok: false, error: expect.stringMatching(/no es de Anthropic.*Configuración › IA/) });
   });
 });
