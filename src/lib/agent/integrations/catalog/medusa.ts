@@ -29,7 +29,10 @@ type MedusaProduct = {
   images?: { url?: unknown }[];
 };
 
-const FIELDS = "*variants.calculated_price,*images";
+const FIELDS_BASE = "*variants.calculated_price,*images";
+// Medusa v2 no devuelve el inventario si no se pide: sin `+variants.inventory_quantity`
+// toda variante con inventario administrado se veía en 0 (agotada).
+const FIELDS = `${FIELDS_BASE},+variants.inventory_quantity`;
 
 export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
   const base = cfg.backendUrl.replace(/\/+$/, "");
@@ -48,6 +51,17 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
     } finally {
       clearTimeout(timeoutId);
     }
+  }
+
+  /**
+   * Pide productos con inventario. Si la llave no tiene canal de venta con bodega,
+   * Medusa rechaza toda la consulta; entonces se repite sin inventario (las variantes
+   * con inventario administrado quedan como agotadas) para que el catálogo no se caiga.
+   */
+  async function fetchProductos(path: string, params: Record<string, string>) {
+    const conInventario = await fetchJson(`${path}?${new URLSearchParams({ ...params, fields: FIELDS })}`);
+    if (conInventario) return conInventario;
+    return fetchJson(`${path}?${new URLSearchParams({ ...params, fields: FIELDS_BASE })}`);
   }
 
   async function resolveRegionId(): Promise<string | null> {
@@ -110,13 +124,11 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
     async search({ query, limit = 10 }): Promise<Product[]> {
       const regionId = await resolveRegionId();
       if (!regionId) return [];
-      const params = new URLSearchParams({
+      const data = await fetchProductos("/store/products", {
         q: query,
         limit: String(limit),
         region_id: regionId,
-        fields: FIELDS,
       });
-      const data = await fetchJson(`/store/products?${params}`);
       const items: MedusaProduct[] = Array.isArray(data?.products) ? data.products : [];
       return items
         .map(mapProduct)
@@ -127,8 +139,7 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
     async get(id: string): Promise<Product | null> {
       const regionId = await resolveRegionId();
       if (!regionId) return null;
-      const params = new URLSearchParams({ region_id: regionId, fields: FIELDS });
-      const data = await fetchJson(`/store/products/${encodeURIComponent(id)}?${params}`);
+      const data = await fetchProductos(`/store/products/${encodeURIComponent(id)}`, { region_id: regionId });
       const raw = data?.product;
       if (!raw || typeof raw !== "object") return null;
       return mapProduct(raw as MedusaProduct);

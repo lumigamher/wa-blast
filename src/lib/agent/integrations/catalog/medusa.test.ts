@@ -42,6 +42,60 @@ function mockFetch(handler: (url: string) => unknown) {
 }
 
 describe("medusa catalog", () => {
+  it("search y get piden el inventario de las variantes (Medusa no lo manda por defecto)", async () => {
+    const spy = mockFetch((url) =>
+      url.includes("/store/regions")
+        ? { regions: [{ id: "reg_1" }] }
+        : url.includes("/store/products/")
+          ? { product: PRODUCTS.products[0] }
+          : PRODUCTS,
+    );
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.elman.com", publishableKey: "pk_test" });
+    await cat.search({ query: "compresor" });
+    await cat.get("prod_1");
+    const pedidos = spy.mock.calls.map(([u]) => new URL(String(u))).filter((u) => u.pathname.startsWith("/store/products"));
+    expect(pedidos).toHaveLength(2);
+    for (const u of pedidos) expect(u.searchParams.get("fields")).toContain("+variants.inventory_quantity");
+  });
+
+  it("si Medusa rechaza la consulta con inventario, repite sin él y el catálogo sigue respondiendo", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/store/regions") return Promise.resolve(new Response(JSON.stringify({ regions: [{ id: "reg_1" }] })));
+      if (url.searchParams.get("fields")?.includes("inventory_quantity")) {
+        return Promise.resolve(new Response(JSON.stringify({ message: "Sales channel is not associated with any stock location" }), { status: 400 }));
+      }
+      const sinCantidad: Record<string, unknown> = { ...PRODUCTS.products[0].variants[0] };
+      delete sinCantidad.inventory_quantity;
+      return Promise.resolve(new Response(JSON.stringify({ products: [{ ...PRODUCTS.products[0], variants: [sinCantidad] }] })));
+    });
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.elman.com", publishableKey: "pk_test" });
+    const res = await cat.search({ query: "teclado" });
+    expect(res).toHaveLength(1);
+    expect(res[0].available).toBe(false); // sin inventario conocido, como antes
+    expect(spy.mock.calls.filter(([u]) => String(u).includes("/store/products"))).toHaveLength(2);
+  });
+
+  it("una variante con inventario administrado y 2 unidades queda disponible; sin cantidad, agotada", async () => {
+    const variante = { id: "v1", title: "Única", calculated_price: { calculated_amount: 89000 }, manage_inventory: true, allow_backorder: false };
+    mockFetch((url) =>
+      url.includes("/store/regions")
+        ? { regions: [{ id: "reg_1" }] }
+        : {
+            products: [
+              { id: "p1", title: "Compresor con stock", variants: [{ ...variante, inventory_quantity: 2 }] },
+              { id: "p2", title: "Compresor sin dato", variants: [variante] },
+            ],
+          },
+    );
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.elman.com", publishableKey: "pk_test" });
+    const res = await cat.search({ query: "compresor" });
+    expect(res.map((p) => [p.name, p.available])).toEqual([
+      ["Compresor con stock", true],
+      ["Compresor sin dato", false],
+    ]);
+  });
+
   it("search mapea producto con variantes, imágenes y precio menor", async () => {
     mockFetch((url) =>
       url.includes("/store/regions") ? { regions: [{ id: "reg_1" }] } : PRODUCTS,
