@@ -185,7 +185,7 @@ export async function markReadAction(conversationId: string): Promise<void> {
 
   // Lo de arriba es el leído interno (contador de la bandeja del equipo) y va
   // siempre. Lo de abajo es el recibo que ve el cliente en WhatsApp: solo si la
-  // org lo tiene prendido en Configuración › Agente. Best-effort.
+  // org lo tiene prendido en Configuración › Meta. Best-effort.
   try {
     const req = metaReadRequest(await getAgentConfig(db, orgId), { wantTyping: true });
     if (!req) return;

@@ -9,6 +9,7 @@ import { credsFromSettings, getPhoneHealth } from "@/lib/meta/graph";
 import { validateForwardUrl } from "@/lib/security/validate-forward-url";
 import { getCatalogConfig } from "@/lib/agent/integrations/catalog/config";
 import { crearPlantillasFaltantes } from "@/lib/tienda/plantillas";
+import { updateAgentConfig } from "@/lib/agent/admin";
 
 const metaSchema = z.object({
   metaPhoneId: z.string().min(1),
@@ -116,5 +117,26 @@ export async function crearPlantillasTiendaAction(): Promise<CrearPlantillasTien
     return { ok: true, ...r };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Error desconocido" };
+  }
+}
+
+const recibosSchema = z
+  .object({ readReceipts: z.boolean(), typingIndicator: z.boolean() })
+  .partial()
+  .strict();
+
+/** Interruptores de lo que ve el cliente en WhatsApp: leído y «escribiendo…». */
+export async function saveWhatsappRecibosAction(
+  input: z.infer<typeof recibosSchema>,
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const { orgId } = await requireOrg();
+    const parsed = recibosSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, message: "Valor inválido" };
+    await updateAgentConfig(db, orgId, parsed.data);
+    revalidatePath("/configuracion/meta");
+    return { ok: true, message: "Guardado" };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "No se pudo guardar" };
   }
 }

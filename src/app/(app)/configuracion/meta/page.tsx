@@ -17,6 +17,8 @@ import { estadoPlantillasTienda, type EstadoPlantilla } from "@/lib/tienda/plant
 import { PlantillasTienda } from "./_components/plantillas-tienda";
 import { CopyField } from "./_components/copy-field";
 import { TestConnection } from "./_components/test-connection";
+import { RecibosWhatsapp } from "./_components/recibos-whatsapp";
+import { getAgentConfig } from "@/lib/agent/config";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +28,7 @@ export default async function MetaSettingsPage() {
   const verifyToken = await ensureVerifyToken(db, orgId);
   const configured = Boolean(s.metaPhoneId && s.metaAccessToken && s.metaWabaId);
   const webhookUrl = `${env.PUBLIC_BASE_URL ?? env.BETTER_AUTH_URL}/api/webhook/meta`;
+  const { readReceipts, typingIndicator } = await getAgentConfig(db, orgId);
 
   // Plantillas de la tienda: solo si el catálogo de la org es Medusa.
   const esTienda = (await getCatalogConfig(db, orgId))?.provider === "medusa";
@@ -158,6 +161,18 @@ export default async function MetaSettingsPage() {
         </CardHeader>
         <CardContent>
           <TestConnection />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Leído y «escribiendo…»</CardTitle>
+          <CardDescription className="text-xs">
+            Lo que ve el cliente en WhatsApp cuando el agente o el equipo leen y responden sus mensajes.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <RecibosWhatsapp initial={{ readReceipts, typingIndicator }} />
         </CardContent>
       </Card>
 
