@@ -6,6 +6,7 @@ import { credsFromSettings } from "@/lib/meta/graph";
 import { getOrgSettings } from "@/lib/org/settings";
 import { getAgentConfig } from "./config";
 import { isPaused, setAgentTyping } from "./pause";
+import { metaReadRequest } from "./read-receipt";
 import type { AgentJob } from "./queue";
 import { type AgentSender, runAgentTurn } from "./turn";
 
@@ -46,8 +47,9 @@ export async function runRealTurn(db: DB, job: AgentJob): Promise<void> {
     .limit(1);
   const lastInboundWamid = lastInbound[0]?.wamid;
 
-  if (lastInboundWamid && creds) {
-    await markRead(settings, { wamid: lastInboundWamid, typing: true }).catch(() => {});
+  const req = metaReadRequest(config, { wantTyping: true });
+  if (req && lastInboundWamid && creds) {
+    await markRead(settings, { wamid: lastInboundWamid, typing: req.typing }).catch(() => {});
   }
 
   await setAgentTyping(db, conversationId, new Date(Date.now() + 30_000)).catch(() => {});

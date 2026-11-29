@@ -17,6 +17,8 @@ const DEFAULTS = {
   templateId: null,
   advancedMode: false,
   checkoutFlowId: null,
+  typingIndicator: true,
+  readReceipts: true,
 };
 
 export async function getAgentConfig(db: DB, orgId: string): Promise<AgentConfig> {

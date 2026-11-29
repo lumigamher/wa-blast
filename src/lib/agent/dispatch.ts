@@ -5,6 +5,7 @@ import type { DB } from "@/lib/db/client";
 import { getOrgSettings } from "@/lib/org/settings";
 import { getAgentConfig } from "./config";
 import { isPaused, setAgentTyping } from "./pause";
+import { metaReadRequest } from "./read-receipt";
 import { type AgentJob, enqueueAgentTurn } from "./queue";
 import { and, desc, eq } from "drizzle-orm";
 import { messages } from "@/lib/db/schema";
@@ -40,8 +41,9 @@ export async function maybeDispatchAgentTurn(
       )
       .orderBy(desc(messages.createdAt))
       .limit(1);
-    if (lastInbound[0]?.wamid && creds) {
-      await markRead(settings, { wamid: lastInbound[0].wamid, typing: true }).catch(() => {});
+    const req = metaReadRequest(config, { wantTyping: true });
+    if (req && lastInbound[0]?.wamid && creds) {
+      await markRead(settings, { wamid: lastInbound[0].wamid, typing: req.typing }).catch(() => {});
     }
     await setAgentTyping(db, conversationId, new Date(Date.now() + 30_000)).catch(() => {});
   } catch {

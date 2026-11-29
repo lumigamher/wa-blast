@@ -20,6 +20,8 @@ type ConfigInput = {
   advancedMode?: boolean;
   templateId?: string | null;
   checkoutFlowId?: string | null;
+  typingIndicator?: boolean;
+  readReceipts?: boolean;
 };
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
@@ -31,6 +33,10 @@ export async function updateAgentConfig(db: DB, orgId: string, input: ConfigInpu
   }
   if (typeof input.temperature === "number") patch.temperature = clamp(input.temperature, 0, 1);
   if (typeof input.name === "string") patch.name = input.name.slice(0, 80);
+  // Llega de un server action sin validar: solo se guarda si es booleano de verdad.
+  for (const k of ["typingIndicator", "readReceipts"] as const) {
+    if (k in patch && typeof patch[k] !== "boolean") delete patch[k];
+  }
   await saveAgentConfig(db, orgId, patch);
 }
 

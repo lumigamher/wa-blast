@@ -29,6 +29,21 @@ describe("agent admin helpers", () => {
     expect(cfg.temperature).toBeLessThanOrEqual(1);
     expect(cfg.provider).toBe("openai");
   });
+  it("typing y leído arrancan prendidos, se guardan apagados y no pisan el resto", async () => {
+    const { db } = makeTestDb();
+    await org(db);
+    expect(await getAgentConfig(db, "o1")).toMatchObject({ typingIndicator: true, readReceipts: true });
+    await updateAgentConfig(db, "o1", { name: "Lula", typingIndicator: true, readReceipts: true });
+    await updateAgentConfig(db, "o1", { typingIndicator: false, readReceipts: false });
+    expect(await getAgentConfig(db, "o1")).toMatchObject({ name: "Lula", typingIndicator: false, readReceipts: false });
+  });
+  it("ignora typing/leído que no sean booleanos", async () => {
+    const { db } = makeTestDb();
+    await org(db);
+    await updateAgentConfig(db, "o1", { readReceipts: false });
+    await updateAgentConfig(db, "o1", { readReceipts: "true" as never, typingIndicator: 0 as never });
+    expect(await getAgentConfig(db, "o1")).toMatchObject({ readReceipts: false, typingIndicator: true });
+  });
   it("setAgentTool activa/crea y desactiva un built-in", async () => {
     const { db } = makeTestDb();
     await org(db);
