@@ -58,7 +58,7 @@ export function FichaContacto({ contact, allTags }: { contact: Contact; allTags:
     if (!confirm("¿Borrar este contacto?")) return;
     const res = await deleteContactAction(contact.id);
     if (!res.ok) {
-      toast.error("No se pudo borrar el contacto");
+      toast.error(res.error ?? "No se pudo borrar el contacto");
       return;
     }
     toast.success("Contacto borrado");

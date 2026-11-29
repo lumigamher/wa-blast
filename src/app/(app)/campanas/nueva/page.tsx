@@ -1,6 +1,7 @@
 import { requireModuleAccess } from "@/lib/billing/require-module";
 import { checkModuleGate } from "@/lib/billing/access";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import { activeContactFilter } from "@/lib/optout/registry";
 import Link from "next/link";
 import { requireOrg } from "@/lib/auth/session";
 import { db } from "@/lib/db/client";
@@ -80,16 +81,21 @@ export default async function NuevaCampanaPage({
           id: tags.id,
           name: tags.name,
           color: tags.color,
-          count: sql<number>`COUNT(${contactTags.contactId})`,
+          count: sql<number>`COUNT(${contacts.id})`,
         })
         .from(tags)
+        // Solo contactos activos: sin baja en contacts ni en el registro de bajas.
         .leftJoin(contactTags, eq(contactTags.tagId, tags.id))
+        .leftJoin(
+          contacts,
+          and(eq(contacts.id, contactTags.contactId), activeContactFilter(orgId)),
+        )
         .where(eq(tags.orgId, orgId))
         .groupBy(tags.id),
       db
         .select({ id: contacts.id, name: contacts.name, phone: contacts.phone })
         .from(contacts)
-        .where(and(eq(contacts.orgId, orgId), isNull(contacts.optOutAt)))
+        .where(and(eq(contacts.orgId, orgId), activeContactFilter(orgId)))
         .orderBy(contacts.name),
       db
         .select({

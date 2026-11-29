@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { campaignRecipients, campaigns, contacts } from "@/lib/db/schema";
+import { findOptedOut } from "@/lib/optout/registry";
 
 export type CreateCampaignInput = {
   orgId: string;
@@ -21,7 +22,7 @@ export type CreateCampaignInput = {
 export async function createCampaign(
   db: DB,
   input: CreateCampaignInput,
-): Promise<{ campaignId: string; total: number }> {
+): Promise<{ campaignId: string; total: number; optedOut: number }> {
   const campaignId = `camp_${crypto.randomUUID()}`;
   const now = new Date();
 
@@ -36,7 +37,18 @@ export async function createCampaign(
     for (const id of contactIds) if (!validIds.has(id)) optedOut.add(id);
   }
 
-  const filtered = input.recipients.filter((r) => !(r.contactId && optedOut.has(r.contactId)));
+  // Bajas por identidad: registro persistente + contacts (también cubre filas adhoc y
+  // contactos que ya se borraron).
+  const bajas = await findOptedOut(db, input.orgId, {
+    phones: input.recipients.map((r) => r.phone).filter((p): p is string => !!p),
+    bsuids: input.recipients.map((r) => r.bsuid).filter((b): b is string => !!b),
+  });
+  const filtered = input.recipients.filter(
+    (r) =>
+      !(r.contactId && optedOut.has(r.contactId)) &&
+      !(r.phone && bajas.phones.has(r.phone)) &&
+      !(r.bsuid && bajas.bsuids.has(r.bsuid)),
+  );
 
   db.transaction((tx) => {
     tx.insert(campaigns).values({
@@ -74,5 +86,5 @@ export async function createCampaign(
     }
   });
 
-  return { campaignId, total: filtered.length };
+  return { campaignId, total: filtered.length, optedOut: input.recipients.length - filtered.length };
 }

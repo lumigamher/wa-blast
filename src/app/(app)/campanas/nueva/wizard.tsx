@@ -23,12 +23,21 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { WhatsAppBubble } from "@/components/whatsapp-bubble";
+import { bogotaInputToIso, formatBogota, isFutureBogota, isoToBogotaInput } from "@/lib/campaigns/time";
+import { MAX_IMPORT_BYTES, MAX_IMPORT_ROWS } from "@/lib/contacts/limits";
 import { buildCarouselPlan } from "@/lib/campaigns/build-carousel-plan";
 import { isCarousel, parseCarousel } from "@/lib/meta/carousel";
 import type { WhatsAppTemplate } from "@/lib/meta/types";
 import { extractVariables, getBodyComponent } from "@/lib/templates";
-import { createCampaignAction } from "./actions";
+import { createCampaignAction, previewAudienceAction } from "./actions";
 import { CarouselMapping, type CarouselMappingValue } from "./carousel-mapping";
 
 type Step = 1 | 2 | 3;
@@ -170,14 +179,19 @@ export function Wizard({
     }
     return "now";
   });
-  const [scheduledAt, setScheduledAt] = useState<string>(() => {
-    if (initial?.scheduledAt) {
-      const d = new Date(initial.scheduledAt);
-      const pad = (n: number) => String(n).padStart(2, "0");
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    }
-    return "";
-  });
+  const [scheduledAt, setScheduledAt] = useState<string>(() =>
+    initial?.scheduledAt ? isoToBogotaInput(initial.scheduledAt) : "",
+  );
+  // Variables que toman el nombre del contacto (el valor escrito es el respaldo).
+  const [nameVars, setNameVars] = useState<Set<string>>(new Set());
+  // Confirmación antes del envío masivo.
+  const [confirm, setConfirm] = useState<{
+    payload: Record<string, unknown>;
+    willSend: number | null;
+    excluded: number;
+  } | null>(null);
+
+  const scheduleMissing = scheduleMode === "later" && !isFutureBogota(scheduledAt);
 
   const tagsCount = useMemo(() => {
     return tags
@@ -242,6 +256,12 @@ export function Wizard({
   }, [contacts, contactSearchQuery]);
 
   async function handleFile(f: File) {
+    if (f.size > MAX_IMPORT_BYTES) {
+      toast.error(
+        `El archivo pesa ${(f.size / 1024 / 1024).toFixed(1)} MB. El máximo es 5 MB; divídelo en varios archivos.`,
+      );
+      return;
+    }
     const buf = await f.arrayBuffer();
     const wb = read(buf, { type: "array" });
     const rows = utils.sheet_to_json<Record<string, string>>(
@@ -251,6 +271,12 @@ export function Wizard({
         defval: "",
       },
     );
+    if (rows.length > MAX_IMPORT_ROWS) {
+      toast.error(
+        `El archivo tiene ${rows.length.toLocaleString("es-CO")} filas. El máximo es ${MAX_IMPORT_ROWS.toLocaleString("es-CO")}; divídelo en varios archivos.`,
+      );
+      return;
+    }
     const parsed: AdhocRow[] = rows
       .map((r) => {
         const phone = String(r.phone ?? r.telefono ?? r.teléfono ?? "").trim();
@@ -285,26 +311,40 @@ export function Wizard({
         return;
       }
       toast.success(res.scheduled ? "Campaña programada" : "Campaña disparada");
-      if (res.descartados > 0) {
-        toast.warning(
-          `${res.descartados} ${res.descartados === 1 ? "contacto quedó fuera" : "contactos quedaron fuera"}: sin teléfono ni identidad de WhatsApp.`,
-        );
-      }
+      const avisos: string[] = [];
+      if (res.invalidPhones > 0)
+        avisos.push(`${res.invalidPhones} filas descartadas por número inválido`);
+      if (res.duplicados > 0) avisos.push(`${res.duplicados} repetidas`);
+      if (res.sinValor > 0) avisos.push(`${res.sinValor} sin valor para alguna variable`);
+      if (res.bajas > 0) avisos.push(`${res.bajas} dadas de baja`);
+      if (res.descartados > 0) avisos.push(`${res.descartados} sin teléfono ni identidad de WhatsApp`);
+      if (avisos.length > 0) toast.warning(`Quedaron fuera: ${avisos.join(", ")}.`);
       router.push(`/campanas/${res.campaignId}`);
     });
   }
 
-  function submit() {
-    if (!name.trim()) return toast.error("Ponle un nombre a la campaña");
+  function fail(msg: string): null {
+    toast.error(msg);
+    return null;
+  }
+
+  /** Valida y arma el payload; null si algo falta (ya se mostró el aviso). */
+  function buildPayload(): Record<string, unknown> | null {
+    if (!name.trim()) return fail("Ponle un nombre a la campaña");
+    if (scheduleMode === "later") {
+      if (!scheduledAt) return fail("Elige fecha y hora");
+      if (!isFutureBogota(scheduledAt)) return fail("Elige fecha y hora");
+    }
+    const scheduledIso = scheduleMode === "later" ? bogotaInputToIso(scheduledAt) : null;
 
     // Flow mode
     if (sendMode === "flow") {
-      if (!selectedFlowId) return toast.error("Selecciona un flujo");
+      if (!selectedFlowId)  return fail("Selecciona un flujo");
       if (!flowBodyText.trim())
-        return toast.error("Escribe un mensaje acompañante");
+         return fail("Escribe un mensaje acompañante");
 
       const selectedFlow = flows.find((f) => f.id === selectedFlowId);
-      if (!selectedFlow) return toast.error("Flujo no encontrado");
+      if (!selectedFlow)  return fail("Flujo no encontrado");
 
       const plan = {
         kind: "flow" as const,
@@ -330,19 +370,15 @@ export function Wizard({
                 params: {},
               }))
             : undefined,
-        scheduledAt:
-          scheduleMode === "later" && scheduledAt
-            ? new Date(scheduledAt).toISOString()
-            : null,
+        scheduledAt: scheduledIso,
         replacesDraftId,
       };
 
-      launch(payload);
-      return;
+      return payload;
     }
 
     // Template mode
-    if (!selected) return toast.error("Selecciona una plantilla");
+    if (!selected)  return fail("Selecciona una plantilla");
 
     // Carousel flow
     if (carousel) {
@@ -356,7 +392,7 @@ export function Wizard({
       // Validate media
       for (const [idx, url] of Object.entries(cardMedia)) {
         if (!url.trim()) {
-          return toast.error(
+           return fail(
             `Tarjeta ${Number(idx) + 1}: añade una URL de media`,
           );
         }
@@ -374,6 +410,7 @@ export function Wizard({
         templateLanguage: selected.language,
         source,
         tagIds: source === "tags" ? [...selectedTagIds] : undefined,
+        contactIds: source === "contacts" ? [...selectedContactIds] : undefined,
         adhocRows:
           source === "adhoc"
             ? adhocRows.map((r) => ({
@@ -385,22 +422,24 @@ export function Wizard({
         templateType: "carousel" as const,
         componentPlanJson: JSON.stringify(plan),
         varMapping: carouselMapping.vars,
-        scheduledAt:
-          scheduleMode === "later" && scheduledAt
-            ? new Date(scheduledAt).toISOString()
-            : null,
+        scheduledAt: scheduledIso,
         replacesDraftId,
       };
 
-      launch(payload);
-      return;
+      return payload;
     }
 
     // Standard template flow
-    const paramsByContact: Record<string, Record<string, string>> | undefined =
-      source === "tags" && Object.keys(bulkParams).length > 0
-        ? undefined
-        : undefined;
+    const requiredVarKeys = vars.map((v) => String(v.index));
+    for (const v of vars) {
+      const k = String(v.index);
+      const hasDefault = Boolean(bulkParams[k]?.trim());
+      // Con Excel, la variable puede venir en una columna numerada de cada fila.
+      const viaExcel = source === "adhoc" && adhocRows.length > 0 && adhocRows.every((r) => r.params[k]?.trim());
+      if (!hasDefault && !viaExcel && !(nameVars.has(k) && source !== "adhoc")) {
+        return fail(`Falta el valor de ${v.placeholder}`);
+      }
+    }
 
     const payload = {
       name: name.trim(),
@@ -414,18 +453,33 @@ export function Wizard({
           ? adhocRows.map((r) => ({
               phone: r.phone,
               name: r.name,
-              params: { ...bulkParams, ...r.params },
+              params: r.params,
             }))
           : undefined,
-      paramsByContact,
-      scheduledAt:
-        scheduleMode === "later" && scheduledAt
-          ? new Date(scheduledAt).toISOString()
-          : null,
+      defaultParams: Object.fromEntries(
+        Object.entries(bulkParams).filter(([, v]) => v.trim()),
+      ),
+      nameVars: [...nameVars],
+      requiredVarKeys,
+      scheduledAt: scheduledIso,
       replacesDraftId,
     };
 
-    launch(payload);
+    return payload;
+  }
+
+  function submit() {
+    const payload = buildPayload();
+    if (!payload) return;
+    setConfirm({ payload, willSend: null, excluded: 0 });
+    void previewAudienceAction(payload).then((r) => {
+      if (r.ok) {
+        setConfirm((c) => (c && c.payload === payload ? { ...c, willSend: r.willSend, excluded: r.excluded } : c));
+      } else {
+        setConfirm(null);
+        toast.error(r.error);
+      }
+    });
   }
 
   if (approved.length === 0 && flows.length === 0) {
@@ -926,8 +980,8 @@ export function Wizard({
                         <div className="space-y-2">
                           <Label>Variables</Label>
                           <p className="text-xs text-muted-foreground">
-                            Valor por defecto para todos (los CSV pueden traer
-                            sus propios valores en columnas numeradas).
+                            Valor para todos los destinatarios. Con Excel, cada fila
+                            puede traer su propio valor en una columna numerada (1, 2…).
                           </p>
                           {vars.map((v) => (
                             <div key={v.index} className="space-y-1">
@@ -948,6 +1002,21 @@ export function Wizard({
                                   }
                                 />
                               </div>
+                              {source !== "adhoc" && (
+                                <label className="flex items-center gap-2 pl-14 text-[11px] text-muted-foreground">
+                                  <input
+                                    type="checkbox"
+                                    checked={nameVars.has(String(v.index))}
+                                    onChange={(e) => {
+                                      const next = new Set(nameVars);
+                                      if (e.target.checked) next.add(String(v.index));
+                                      else next.delete(String(v.index));
+                                      setNameVars(next);
+                                    }}
+                                  />
+                                  Usar el nombre del contacto (si no tiene, se usa el valor de arriba)
+                                </label>
+                              )}
                               {v.context && (
                                 <p className="text-[11px] text-muted-foreground leading-snug pl-14">
                                   En el mensaje:{" "}
@@ -1004,12 +1073,24 @@ export function Wizard({
                     </Button>
                   </div>
                   {scheduleMode === "later" && (
-                    <Input
-                      type="datetime-local"
-                      value={scheduledAt}
-                      onChange={(e) => setScheduledAt(e.target.value)}
-                      className="w-full max-w-sm"
-                    />
+                    <div className="space-y-1">
+                      <Input
+                        type="datetime-local"
+                        value={scheduledAt}
+                        onChange={(e) => setScheduledAt(e.target.value)}
+                        className="w-full max-w-sm"
+                        aria-label="Fecha y hora de envío (hora Colombia)"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Hora de Colombia.
+                        {scheduledAt && !scheduleMissing ? ` Saldrá el ${formatBogota(bogotaInputToIso(scheduledAt))}.` : ""}
+                      </p>
+                    </div>
+                  )}
+                  {sendMode === "flow" && (
+                    <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">
+                      El formulario es un mensaje interactivo: solo llega a contactos que te escribieron en las últimas 24 h (regla de Meta). A los demás no les llegará.
+                    </p>
                   )}
                 </div>
 
@@ -1067,7 +1148,8 @@ export function Wizard({
                     isPending ||
                     total === 0 ||
                     !name.trim() ||
-                    selected?.status !== "APPROVED"
+                    scheduleMissing ||
+                    (sendMode === "template" && selected?.status !== "APPROVED")
                   }
                   className="gap-2"
                 >
@@ -1077,7 +1159,9 @@ export function Wizard({
                     : selected?.status !== "APPROVED"
                       ? "Plantilla no aprobada"
                       : scheduleMode === "later"
-                        ? `Programar para ${scheduledAt ? new Date(scheduledAt).toLocaleDateString("es-CO") : ""}`
+                        ? scheduledAt
+                          ? `Programar para ${new Date(bogotaInputToIso(scheduledAt) ?? scheduledAt).toLocaleDateString("es-CO", { timeZone: "America/Bogota" })}`
+                          : "Elige fecha y hora"
                         : `Enviar a ${total} ahora`}
                 </Button>
               </div>
@@ -1126,6 +1210,50 @@ export function Wizard({
           </Card>
         </aside>
       </div>
+
+      <Dialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirma el envío</DialogTitle>
+          </DialogHeader>
+          {confirm && (
+            <div className="space-y-2 text-sm">
+              <p>
+                Vas a enviar «
+                {sendMode === "flow"
+                  ? (flows.find((f) => f.id === selectedFlowId)?.name ?? "formulario")
+                  : (selected?.name ?? "")}
+                » a{" "}
+                {confirm.willSend === null ? "…" : `${confirm.willSend} ${confirm.willSend === 1 ? "persona" : "personas"}`}.
+                {confirm.willSend !== null && confirm.excluded > 0
+                  ? ` ${confirm.excluded} quedan fuera por baja, número inválido o sin teléfono.`
+                  : ""}
+              </p>
+              <p className="font-medium">
+                {scheduleMode === "later" && scheduledAt
+                  ? `¿Programar para ${formatBogota(bogotaInputToIso(scheduledAt))}?`
+                  : "¿Enviar ahora?"}
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirm(null)} disabled={isPending}>
+              Volver
+            </Button>
+            <Button
+              disabled={isPending || !confirm || confirm.willSend === null || confirm.willSend === 0}
+              onClick={() => {
+                if (!confirm) return;
+                const payload = confirm.payload;
+                setConfirm(null);
+                launch(payload);
+              }}
+            >
+              {scheduleMode === "later" ? "Programar" : "Enviar ahora"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

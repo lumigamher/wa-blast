@@ -2,7 +2,8 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { normalizePhone } from "@/lib/contacts/phone";
 import type { DB } from "@/lib/db/client";
-import { contacts, contactTags, conversations, tags } from "@/lib/db/schema";
+import { contacts, contactTags, conversations, optoutRegistry, tags } from "@/lib/db/schema";
+import { recordOptout } from "@/lib/optout/registry";
 
 const emailSchema = z.email();
 
@@ -56,6 +57,11 @@ export async function createContact(
 
 	const id = `c_${crypto.randomUUID()}`;
 	const now = new Date();
+	// Si ese número ya se había dado de baja, el contacto nuevo nace dado de baja.
+	const [baja] = await db
+		.select({ createdAt: optoutRegistry.createdAt })
+		.from(optoutRegistry)
+		.where(and(eq(optoutRegistry.orgId, orgId), eq(optoutRegistry.phone, phone)));
 	const validTags = await validTagIds(db, orgId, input.tagIds ?? []);
 	db.transaction((tx) => {
 		tx.insert(contacts)
@@ -67,6 +73,7 @@ export async function createContact(
 				email,
 				company: clean(input.company),
 				customFields: "{}",
+				optOutAt: baja?.createdAt ?? null,
 				createdAt: now,
 				updatedAt: now,
 			})
@@ -122,6 +129,12 @@ export async function deleteContact(
 	orgId: string,
 	id: string,
 ): Promise<{ ok: boolean }> {
+	// La baja sobrevive al borrado: se asegura en el registro antes de eliminar.
+	const [row] = await db
+		.select({ phone: contacts.phone, bsuid: contacts.bsuid, optOutAt: contacts.optOutAt })
+		.from(contacts)
+		.where(and(eq(contacts.orgId, orgId), eq(contacts.id, id)));
+	if (row?.optOutAt) await recordOptout(db, orgId, row, row.optOutAt);
 	await db
 		.delete(contacts)
 		.where(and(eq(contacts.orgId, orgId), eq(contacts.id, id)));

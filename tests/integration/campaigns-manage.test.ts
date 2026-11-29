@@ -26,8 +26,8 @@ describe("cancelCampaign", () => {
     expect(c.status).toBe("cancelled");
   });
 
-  test("rechaza si no es draft", async () => {
-    const { db } = await seedCampaign("sending");
+  test("rechaza si ya terminó", async () => {
+    const { db } = await seedCampaign("done");
     const r = await cancelCampaign(db, "o", "camp1");
     expect(r.ok).toBe(false);
   });

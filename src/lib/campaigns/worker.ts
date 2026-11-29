@@ -1,6 +1,9 @@
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
-import { campaignRecipients, campaigns, contacts, templateCardMedia } from "@/lib/db/schema";
+import { campaignRecipients, campaigns, templateCardMedia } from "@/lib/db/schema";
+import { checkSubscriptionGate } from "@/lib/billing/gate";
+import { normalizePhone } from "@/lib/contacts/phone";
+import { isOptedOut } from "@/lib/optout/registry";
 import { getOrgSettings } from "@/lib/org/settings";
 import { sendTemplate, sendFlow } from "@/lib/meta/client";
 import { buildSendComponents, type ComponentPlan, type FlowPlan } from "./component-plan";
@@ -20,6 +23,24 @@ const HEARTBEAT_MS = 15_000;
 /** Esperas ante 130429/131056 (límite de Meta): 2 s, 4 s, 8 s, máx 3 reintentos. */
 const BACKOFF_MS = [2000, 4000, 8000];
 const RATE_LIMIT_CODES = new Set([130429, 131056]);
+/** Cada cuántas filas el bucle vuelve a leer el estado de la campaña (detener envío). */
+const STATUS_CHECK_EVERY = 10;
+/** Fallos seguidos con el mismo código global de Meta que detienen la campaña. */
+export const BRAKE_THRESHOLD = 5;
+/**
+ * Errores de Meta que afectan a TODA la cuenta, no a un destinatario: seguir enviando
+ * solo quema el límite y la reputación. Texto en español para el dueño del negocio.
+ */
+export const GLOBAL_ERROR_REASONS: Record<number, string> = {
+  190: "La conexión con WhatsApp venció. Vuelve a conectar la cuenta en Configuración y reintenta.",
+  131031: "Meta bloqueó la cuenta de WhatsApp. Revisa tu cuenta en Meta Business antes de volver a enviar.",
+  132015: "Meta pausó esta plantilla por bajo desempeño. Usa otra plantilla.",
+  132016: "Meta deshabilitó esta plantilla. Usa otra plantilla.",
+  131042: "Hay un problema con el método de pago de tu cuenta de WhatsApp. Revísalo en Meta Business.",
+  131048: "Meta está limitando los envíos de tu cuenta por posibles reportes de spam. Baja el ritmo y reintenta más tarde.",
+  131056: "Meta limitó los envíos de tu cuenta por exceso de mensajes. Espera un rato y reintenta.",
+};
+export const SKIPPED_STOPPED_ERROR = "Envío detenido: no se envió";
 
 export interface WorkerOptions {
   /** Espera inyectable para tests (por defecto, setTimeout real). */
@@ -54,11 +75,30 @@ export class InProcessSenderWorker implements SenderWorker {
     const [camp] = await this.db.select().from(campaigns).where(eq(campaigns.id, campaignId));
     if (!camp) throw new Error(`Campaign ${campaignId} not found`);
 
+    // Cancelada (o ya terminada) antes de arrancar: no se toca.
+    if (camp.status === "cancelled" || camp.status === "done" || camp.status === "failed") return;
+
+    // Sin suscripción activa no se envía (cubre cron y campañas programadas).
+    const gate = await checkSubscriptionGate(this.db, camp.orgId);
+    if (!gate.ok) {
+      await this.stopCampaign(campaignId, "failed", gate.error);
+      return;
+    }
+
     const settings = await getOrgSettings(this.db, camp.orgId);
     const bucket = new TokenBucket(settings.rateLimitMps, settings.rateLimitMps);
 
-    await this.db.update(campaigns).set({ status: "sending", statusChangedAt: new Date(this.now()) }).where(eq(campaigns.id, campaignId));
+    const started = await this.db
+      .update(campaigns)
+      .set({ status: "sending", statusChangedAt: new Date(this.now()) })
+      .where(and(eq(campaigns.id, campaignId), inArray(campaigns.status, ["draft", "queued", "sending"])))
+      .returning({ id: campaigns.id });
+    if (started.length === 0) return; // la cancelaron justo ahora
     let lastBeat = this.now();
+    let processed = 0;
+    let brakeCode: number | null = null;
+    let brakeCount = 0;
+    let stoppedReason: string | null = null;
 
     const pending = await this.db
       .select()
@@ -154,13 +194,44 @@ export class InProcessSenderWorker implements SenderWorker {
       }
     }
 
+    // Medios de las tarjetas del carrusel: una sola consulta por campaña.
+    const cardMediaByIndex = new Map<number, string>();
+    {
+      const planOnce = camp.componentPlanJson ? (JSON.parse(camp.componentPlanJson) as { kind?: string }) : null;
+      if (planOnce?.kind === "carousel") {
+        try {
+          const rows = await this.db
+            .select()
+            .from(templateCardMedia)
+            .where(
+              and(
+                eq(templateCardMedia.orgId, camp.orgId),
+                eq(templateCardMedia.templateName, camp.templateName),
+                eq(templateCardMedia.templateLanguage, camp.templateLanguage),
+              ),
+            );
+          for (const r of rows) if (!cardMediaByIndex.has(r.cardIndex)) cardMediaByIndex.set(r.cardIndex, r.assetId);
+        } catch {
+          // si falla, cada tarjeta usa su headerLink
+        }
+      }
+    }
+
     for (const rec of pending) {
+      // Detener envío / estado externo: se relee cada N filas y en cada latido.
+      if (processed > 0 && processed % STATUS_CHECK_EVERY === 0) {
+        const [cur] = await this.db.select({ status: campaigns.status }).from(campaigns).where(eq(campaigns.id, campaignId));
+        if (!cur || cur.status === "cancelled") break;
+      }
+      processed++;
       await bucket.take();
 
       // Latido: el cron solo recupera campañas con statusChangedAt vencido.
       if (this.now() - lastBeat >= HEARTBEAT_MS) {
         lastBeat = this.now();
         await this.db.update(campaigns).set({ statusChangedAt: new Date(lastBeat) }).where(eq(campaigns.id, campaignId));
+        const [cur] = await this.db.select({ status: campaigns.status }).from(campaigns).where(eq(campaigns.id, campaignId));
+        if (!cur || cur.status === "cancelled") break;
       }
 
       // Reserva atómica de la fila: si otro worker (o un reintento del cron) ya la
@@ -181,27 +252,23 @@ export class InProcessSenderWorker implements SenderWorker {
       // sin enviar a todos los pendientes que venían detrás.
       try {
       // Opt-out al enviar: el contacto pudo darse de baja después de armar la campaña.
-      const identidad = or(
-        rec.phone ? eq(contacts.phone, rec.phone) : undefined,
-        rec.bsuid ? eq(contacts.bsuid, rec.bsuid) : undefined,
-      );
-      if (identidad) {
-        const [baja] = await this.db
-          .select({ optOutAt: contacts.optOutAt })
-          .from(contacts)
-          .where(and(eq(contacts.orgId, camp.orgId), identidad, sql`${contacts.optOutAt} is not null`))
-          .limit(1);
-        if (baja) {
-          await this.db
-            .update(campaignRecipients)
-            .set({ status: "failed", error: "El contacto se dio de baja", sentAt: new Date() })
-            .where(eq(campaignRecipients.id, rec.id));
-          await this.db
-            .update(campaigns)
-            .set({ failed: sql`${campaigns.failed} + 1` })
-            .where(eq(campaigns.id, campaignId));
-          continue;
-        }
+      // Se compara con el teléfono normalizado (E.164) y también con el crudo, y se mira
+      // el registro de bajas además de contacts (cubre contactos borrados).
+      const phoneNorm = rec.phone ? normalizePhone(rec.phone, settings.defaultCountry) : null;
+      let baja = await isOptedOut(this.db, camp.orgId, { phone: phoneNorm ?? rec.phone, bsuid: rec.bsuid });
+      if (!baja && phoneNorm && rec.phone && phoneNorm !== rec.phone) {
+        baja = await isOptedOut(this.db, camp.orgId, { phone: rec.phone });
+      }
+      if (baja) {
+        await this.db
+          .update(campaignRecipients)
+          .set({ status: "failed", error: "El contacto se dio de baja", sentAt: new Date() })
+          .where(eq(campaignRecipients.id, rec.id));
+        await this.db
+          .update(campaigns)
+          .set({ failed: sql`${campaigns.failed} + 1` })
+          .where(eq(campaigns.id, campaignId));
+        continue;
       }
 
       if (plan && plan.kind === "flow") {
@@ -247,7 +314,22 @@ export class InProcessSenderWorker implements SenderWorker {
           .update(campaigns)
           .set({ failed: sql`${campaigns.failed} + 1` })
           .where(eq(campaigns.id, campaignId));
+        // Freno de emergencia: N fallos seguidos con el mismo código global.
+        const code = Number(result.error.code);
+        if (code in GLOBAL_ERROR_REASONS) {
+          brakeCount = brakeCode === code ? brakeCount + 1 : 1;
+          brakeCode = code;
+          if (brakeCount >= BRAKE_THRESHOLD) {
+            stoppedReason = GLOBAL_ERROR_REASONS[code];
+            break;
+          }
+        } else {
+          brakeCode = null;
+          brakeCount = 0;
+        }
       } else {
+        brakeCode = null;
+        brakeCount = 0;
         // Campaign send succeeded; record it in inbox (best-effort, don't block on failure)
         try {
           const conv = await getOrCreateConversationByIdentity(this.db, camp.orgId, { phone: rec.phone, bsuid: rec.bsuid }, now);
@@ -298,30 +380,9 @@ export class InProcessSenderWorker implements SenderWorker {
                   }
                 }
 
-                // Get media URL: first try templateCardMedia table, then use headerLink as fallback
-                let mediaUrl: string | undefined;
-                try {
-                  const cardMedia = await this.db
-                    .select()
-                    .from(templateCardMedia)
-                    .where(
-                      and(
-                        eq(templateCardMedia.orgId, camp.orgId),
-                        eq(templateCardMedia.templateName, camp.templateName),
-                        eq(templateCardMedia.templateLanguage, camp.templateLanguage),
-                        eq(templateCardMedia.cardIndex, cardIdx)
-                      )
-                    );
-                  if (cardMedia.length > 0) {
-                    mediaUrl = `/api/inbox/media/${cardMedia[0].assetId}`;
-                  } else {
-                    // Fallback to headerLink from the plan
-                    mediaUrl = card.headerLink;
-                  }
-                } catch {
-                  // If query fails, use headerLink
-                  mediaUrl = card.headerLink;
-                }
+                // Media: primero la tabla templateCardMedia (precargada), si no el headerLink.
+                const assetId = cardMediaByIndex.get(cardIdx);
+                const mediaUrl: string | undefined = assetId ? `/api/inbox/media/${assetId}` : card.headerLink;
 
                 return {
                   bodyText: cardBodyText,
@@ -345,7 +406,8 @@ export class InProcessSenderWorker implements SenderWorker {
             let renderedBody = tmpl.bodyText;
             const paramValues = Object.values(params);
             for (let i = 0; i < paramValues.length; i++) {
-              renderedBody = renderedBody.replace(`{{${i + 1}}}`, paramValues[i]);
+              // Con función: "$&" o "$1" en un valor no se interpretan como patrones.
+              renderedBody = renderedBody.replace(`{{${i + 1}}}`, () => paramValues[i]);
             }
 
             payloadJson = JSON.stringify({
@@ -402,7 +464,32 @@ export class InProcessSenderWorker implements SenderWorker {
       }
     }
 
-    await this.db.update(campaigns).set({ status: "done", statusChangedAt: new Date() }).where(eq(campaigns.id, campaignId));
+    if (stoppedReason) {
+      await this.stopCampaign(campaignId, "failed", stoppedReason);
+      return;
+    }
+    // Solo pasa a done si NO la cancelaron mientras tanto.
+    await this.db
+      .update(campaigns)
+      .set({ status: "done", statusChangedAt: new Date() })
+      .where(and(eq(campaigns.id, campaignId), eq(campaigns.status, "sending")));
+  }
+
+  /**
+   * Detiene la campaña con un motivo legible y deja las filas sin enviar en "skipped"
+   * (recipient.status es texto libre; "skipped" = no se intentó). No cuenta como fallido.
+   */
+  private async stopCampaign(campaignId: string, status: "failed" | "cancelled", reason: string): Promise<void> {
+    this.db.transaction((tx) => {
+      tx.update(campaignRecipients)
+        .set({ status: "skipped", error: SKIPPED_STOPPED_ERROR })
+        .where(and(eq(campaignRecipients.campaignId, campaignId), eq(campaignRecipients.status, "pending")))
+        .run();
+      tx.update(campaigns)
+        .set({ status, statusReason: reason, statusChangedAt: new Date() })
+        .where(and(eq(campaigns.id, campaignId), inArray(campaigns.status, ["draft", "queued", "sending"])))
+        .run();
+    });
   }
 }
 

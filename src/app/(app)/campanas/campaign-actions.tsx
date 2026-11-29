@@ -9,16 +9,10 @@ import { Input } from "@/components/ui/input";
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
+import { bogotaInputToIso, isFutureBogota, isoToBogotaInput } from "@/lib/campaigns/time";
 import {
   cancelCampaignAction, deleteCampaignAction, rescheduleCampaignAction,
 } from "./[id]/actions";
-
-function toLocalInput(ts: number | null): string {
-  if (!ts) return "";
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 export function CampaignActions({
   id, status, scheduledAt,
@@ -28,9 +22,10 @@ export function CampaignActions({
   const [openResched, setOpenResched] = useState(false);
   const [openDelete, setOpenDelete] = useState(false);
   const [openCancel, setOpenCancel] = useState(false);
-  const [when, setWhen] = useState(toLocalInput(scheduledAt));
+  const [when, setWhen] = useState(isoToBogotaInput(scheduledAt));
 
   const isDraft = status === "draft";
+  const inProgress = status === "queued" || status === "sending";
   const canDelete = ["draft", "cancelled", "done", "failed"].includes(status);
 
   function run(fn: () => Promise<{ ok: boolean; error?: string }>, okMsg: string, close: () => void) {
@@ -63,11 +58,12 @@ export function CampaignActions({
           <DialogContent>
             <DialogHeader><DialogTitle>Reprogramar campaña</DialogTitle></DialogHeader>
             <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+            <p className="text-xs text-muted-foreground">Hora de Colombia.</p>
             <DialogFooter>
               <Button variant="outline" onClick={() => setOpenResched(false)}>Cancelar</Button>
-              <Button disabled={pending || !when}
+              <Button disabled={pending || !when || !isFutureBogota(when)}
                 onClick={() => run(
-                  () => rescheduleCampaignAction(id, new Date(when).toISOString()),
+                  () => rescheduleCampaignAction(id, bogotaInputToIso(when) ?? ""),
                   "Campaña reprogramada", () => setOpenResched(false),
                 )}>Guardar</Button>
             </DialogFooter>
@@ -88,6 +84,27 @@ export function CampaignActions({
               <Button disabled={pending}
                 onClick={() => run(() => cancelCampaignAction(id), "Campaña cancelada", () => setOpenCancel(false))}>
                 Cancelar campaña
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {inProgress && (
+        <Dialog open={openCancel} onOpenChange={setOpenCancel}>
+          <DialogTrigger render={<Button variant="ghost" size="sm" title="Detener envío" />}>
+            <XCircleIcon className="size-4 text-destructive" />
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader><DialogTitle>¿Detener el envío?</DialogTitle></DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Los mensajes que ya salieron no se pueden recoger. Los que faltan no se enviarán.
+            </p>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setOpenCancel(false)}>Seguir enviando</Button>
+              <Button variant="destructive" disabled={pending}
+                onClick={() => run(() => cancelCampaignAction(id), "Envío detenido", () => setOpenCancel(false))}>
+                Detener envío
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
-import { campaignRecipients, campaigns, contacts, organization, organizationSettings, user } from "@/lib/db/schema";
+import { campaignRecipients, campaigns, contacts, organization, organizationSettings, subscriptions, user } from "@/lib/db/schema";
 import { InProcessSenderWorker } from "@/lib/campaigns/worker";
 import { encrypt } from "@/lib/crypto/encrypt";
 
@@ -22,6 +22,7 @@ async function seed() {
     rateLimitMps: 100,
     updatedAt: new Date(),
   });
+  await db.insert(subscriptions).values({ orgId: "o", status: "active", planId: "pro", paidUntil: new Date(Date.now() + 30 * 86400_000), updatedAt: new Date() });
   await db.insert(user).values({ id: "u", email: "u@x", emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
   await db.insert(campaigns).values({
     id: "camp",

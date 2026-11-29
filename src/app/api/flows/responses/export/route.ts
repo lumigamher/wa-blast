@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireOrg } from "@/lib/auth/session";
 import { checkModuleGate } from "@/lib/billing/access";
+import { CSV_BOM } from "@/lib/format/csv";
 import { db } from "@/lib/db/client";
 import { flowResponsesToCsv, listFlowResponses } from "@/lib/flows/responses";
 
@@ -10,7 +11,7 @@ export async function GET(): Promise<NextResponse> {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
 
   const rows = await listFlowResponses(db, orgId);
-  const csv = `${flowResponsesToCsv(rows)}\n`;
+  const csv = `${CSV_BOM}${flowResponsesToCsv(rows)}\n`;
 
   return new NextResponse(csv, {
     headers: {

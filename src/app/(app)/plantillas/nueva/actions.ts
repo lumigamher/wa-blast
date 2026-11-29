@@ -9,6 +9,7 @@ import { checkSubscriptionGate } from "@/lib/billing/gate";
 import { getOrgSettings } from "@/lib/org/settings";
 import { MetaApiError, credsFromSettings, createTemplate, createAuthTemplate } from "@/lib/meta/graph";
 import { templateCardMedia } from "@/lib/db/schema";
+import { validateCarouselInput } from "@/lib/template-carousel-schema";
 import type { CardInput } from "@/lib/meta/types";
 
 const nameSchema = z
@@ -136,10 +137,9 @@ export async function createCarouselTemplateAction(input: {
   const creds = credsFromSettings(settings);
   if (!creds) return { ok: false, error: "Configura tus credenciales de Meta primero" };
 
-  if (input.cards.length < 2) return { ok: false, error: "El carrusel necesita al menos 2 tarjetas" };
-  if (input.cards.some((c) => !c.handle || !c.assetId)) {
-    return { ok: false, error: "Cada tarjeta necesita una imagen/video" };
-  }
+  const checked = await validateCarouselInput(db, orgId, input);
+  if (!checked.ok) return checked;
+  input = checked.data;
 
   const cards: CardInput[] = input.cards.map((c) => ({
     header: { format: c.headerFormat, handle: c.handle },

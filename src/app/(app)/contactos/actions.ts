@@ -4,9 +4,12 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireOrg } from "@/lib/auth/session";
 import { validateRows } from "@/lib/contacts/import";
+import { MAX_IMPORT_ROWS } from "@/lib/contacts/limits";
 import { upsertContacts } from "@/lib/contacts/upsert";
 import { db } from "@/lib/db/client";
 import { contacts, contactTags, tags } from "@/lib/db/schema";
+import { clearOptout, recordOptout } from "@/lib/optout/registry";
+import { requireOrgAdmin } from "@/lib/auth/session";
 import { getOrgSettings } from "@/lib/org/settings";
 import {
 	createContact,
@@ -103,31 +106,85 @@ export type ImportMapping = {
 	customCols: string[];
 };
 
+export type ImportPreview =
+	| {
+			ok: true;
+			validCount: number;
+			invalidCount: number;
+			duplicateCount: number;
+			/** Muestra de hasta 20 filas válidas. */
+			sampleValid: { phone: string; name: string | null; email: string | null }[];
+			/** Muestra de hasta 20 filas inválidas. */
+			sampleInvalid: { phone: string; reason: string }[];
+	  }
+	| { ok: false; error: string };
+
+function checkImportSize(rows: Record<string, string>[]): string | null {
+	if (rows.length > MAX_IMPORT_ROWS) {
+		return `El archivo tiene ${rows.length.toLocaleString("es-CO")} filas. El máximo es ${MAX_IMPORT_ROWS.toLocaleString("es-CO")}; divídelo en varios archivos.`;
+	}
+	return null;
+}
+
 export async function validateImportAction(
 	rows: Record<string, string>[],
 	mapping: ImportMapping,
-) {
+): Promise<ImportPreview> {
 	const { orgId } = await requireOrg();
+	const tooBig = checkImportSize(rows);
+	if (tooBig) return { ok: false, error: tooBig };
 	const settings = await getOrgSettings(db, orgId);
-	return validateRows(rows, {
+	const res = validateRows(rows, {
 		...mapping,
 		defaultCountry: settings.defaultCountry,
 	});
+	return {
+		ok: true,
+		validCount: res.valid.length,
+		invalidCount: res.invalid.length,
+		duplicateCount: res.duplicateCount,
+		sampleValid: res.valid
+			.slice(0, 20)
+			.map((v) => ({ phone: v.phone, name: v.name, email: v.email })),
+		sampleInvalid: res.invalid
+			.slice(0, 20)
+			.map((i) => ({ phone: String(i.row[mapping.phoneCol] ?? ""), reason: i.reason })),
+	};
 }
+
+export type ImportResult =
+	| {
+			ok: true;
+			inserted: number;
+			updated: number;
+			invalid: number;
+			duplicates: number;
+			totalValid: number;
+	  }
+	| { ok: false; error: string };
 
 export async function commitImportAction(
 	rows: Record<string, string>[],
 	mapping: ImportMapping,
-) {
+): Promise<ImportResult> {
 	const { orgId } = await requireOrg();
+	const tooBig = checkImportSize(rows);
+	if (tooBig) return { ok: false, error: tooBig };
 	const settings = await getOrgSettings(db, orgId);
-	const { valid } = validateRows(rows, {
+	const { valid, invalid, duplicateCount } = validateRows(rows, {
 		...mapping,
 		defaultCountry: settings.defaultCountry,
 	});
 	const result = await upsertContacts(db, orgId, valid);
 	revalidatePath("/contactos");
-	return { ...result, totalValid: valid.length };
+	return {
+		ok: true,
+		inserted: result.inserted,
+		updated: result.updated,
+		invalid: invalid.length,
+		duplicates: duplicateCount,
+		totalValid: valid.length,
+	};
 }
 
 export async function toggleOptOutAction(
@@ -135,15 +192,18 @@ export async function toggleOptOutAction(
 ): Promise<{ ok: boolean; optedOut?: boolean }> {
 	const { orgId } = await requireOrg();
 	const [row] = await db
-		.select({ id: contacts.id, optOutAt: contacts.optOutAt })
+		.select({ id: contacts.id, optOutAt: contacts.optOutAt, phone: contacts.phone, bsuid: contacts.bsuid })
 		.from(contacts)
 		.where(and(eq(contacts.orgId, orgId), eq(contacts.id, contactId)));
 	if (!row) return { ok: false };
 	const optedOut = !row.optOutAt;
+	const at = new Date();
 	await db
 		.update(contacts)
-		.set({ optOutAt: optedOut ? new Date() : null })
-		.where(eq(contacts.id, contactId));
+		.set({ optOutAt: optedOut ? at : null })
+		.where(and(eq(contacts.orgId, orgId), eq(contacts.id, contactId)));
+	if (optedOut) await recordOptout(db, orgId, row, at);
+	else await clearOptout(db, orgId, row);
 	revalidatePath("/contactos");
 	return { ok: true, optedOut };
 }
@@ -175,9 +235,12 @@ export async function updateContactAction(
 	return res;
 }
 
-export async function deleteContactAction(id: string): Promise<{ ok: boolean }> {
-	const { orgId } = await requireOrg();
-	const res = await deleteContact(db, orgId, id);
+export async function deleteContactAction(
+	id: string,
+): Promise<{ ok: boolean; error?: string }> {
+	const admin = await requireOrgAdmin();
+	if (!admin.ok) return { ok: false, error: admin.error };
+	const res = await deleteContact(db, admin.orgId, id);
 	revalidatePath("/contactos");
 	return res;
 }

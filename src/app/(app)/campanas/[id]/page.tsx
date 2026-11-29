@@ -24,6 +24,7 @@ export default async function CampaignDetail({ params }: { params: Promise<{ id:
     failed: camp.failed,
     replied: camp.replied,
     scheduledAt: camp.scheduledAt ? camp.scheduledAt.toISOString() : null,
+    statusReason: camp.statusReason,
   };
   return <Live campaignId={id} initial={initial} />;
 }

@@ -124,6 +124,11 @@ export function SendFlowForm({
 
       if (result.ok) {
         toast.success(`Enviando Flow a ${result.total} números…`);
+        const aviso: string[] = [];
+        if (result.invalid > 0) aviso.push(`${result.invalid} filas descartadas por número inválido`);
+        if (result.duplicates > 0) aviso.push(`${result.duplicates} repetidas`);
+        if (result.optedOut > 0) aviso.push(`${result.optedOut} dadas de baja`);
+        if (aviso.length > 0) toast.warning(aviso.join(", "));
         setPhones("");
         setCta("Abrir formulario");
         setBodyText("Completa este breve formulario");
@@ -213,6 +218,13 @@ export function SendFlowForm({
           {/* Single mode */}
           {mode === "single" && (
             <>
+              <div className="bg-yellow-50 dark:bg-yellow-950 border border-yellow-200 dark:border-yellow-800 rounded p-2 text-xs text-yellow-800 dark:text-yellow-200 flex items-start gap-2">
+                <AlertTriangle className="size-4 mt-0.5 flex-shrink-0" />
+                <span>
+                  El mensaje interactivo solo llega a contactos que te
+                  escribieron en las últimas 24 h (regla de Meta).
+                </span>
+              </div>
               <div>
                 <Label htmlFor={`phone-${flowId}`} className="text-xs">
                   Número (WhatsApp)

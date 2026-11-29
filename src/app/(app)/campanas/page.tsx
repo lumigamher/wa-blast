@@ -9,7 +9,6 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { LocalDateTime } from "@/components/local-datetime";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,6 +16,8 @@ import { Progress } from "@/components/ui/progress";
 import { requireOrg } from "@/lib/auth/session";
 import { db } from "@/lib/db/client";
 import { campaigns } from "@/lib/db/schema";
+import { campaignStatusLabel } from "@/lib/campaigns/status-labels";
+import { formatBogota } from "@/lib/campaigns/time";
 import { CampaignActions } from "./campaign-actions";
 import { requireModuleAccess } from "@/lib/billing/require-module";
 
@@ -128,8 +129,8 @@ function Section({
 }
 
 function CampaignRow({ c, accent }: { c: Campaign; accent?: boolean }) {
-  const done = c.sent + c.failed;
-  const pct = c.total > 0 ? (done / c.total) * 100 : 0;
+  const done = Math.min(c.sent + c.failed, c.total);
+  const pct = c.total > 0 ? Math.min(100, (done / c.total) * 100) : 0;
   return (
     <li
       className={`rounded-md border p-3 ${accent ? "border-blue-300 bg-blue-50/40" : ""}`}
@@ -192,10 +193,7 @@ function ScheduledRow({ c }: { c: Campaign }) {
         </Link>
         <div className="text-xs text-muted-foreground">
           Se enviará{" "}
-          <LocalDateTime
-            iso={when ? when.toISOString() : null}
-            fallback="sin programar"
-          />{" "}
+          {when ? formatBogota(when) : "sin programar"}{" "}
           · {c.total} destinatarios
         </div>
       </div>
@@ -220,6 +218,6 @@ function StatusBadge({ status }: { status: string }) {
         : status === "sending"
           ? "secondary"
           : "outline";
-  const label = status === "cancelled" ? "cancelada" : status;
+  const label = campaignStatusLabel(status);
   return <Badge variant={variant}>{label}</Badge>;
 }

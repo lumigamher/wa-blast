@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { contacts, flowResponses } from "@/lib/db/schema";
+import { csvSafe } from "@/lib/format/csv";
 
 export type FlowResponseRow = typeof flowResponses.$inferSelect;
 
@@ -203,8 +204,7 @@ function csvCell(value: unknown): string {
       : typeof value === "object"
         ? JSON.stringify(value)
         : String(value);
-  // Escapa comillas y envuelve si hay coma/comilla/salto de línea.
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return csvSafe(s);
 }
 
 /** Aplana las respuestas a CSV. Las columnas de campos = unión de todas las claves. */

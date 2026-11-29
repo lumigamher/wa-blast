@@ -10,7 +10,10 @@ import { generateFlowJson } from "@/lib/flow-ai";
 import { resolveChatProvider } from "@/lib/ai/gateway/resolve";
 import { sendFlow } from "@/lib/meta/client";
 import { createCampaign } from "@/lib/campaigns/create";
+import { deleteCampaign } from "@/lib/campaigns/manage";
 import { getWorker } from "@/lib/campaigns/worker";
+import { normalizePhone } from "@/lib/contacts/phone";
+import { isOptedOut } from "@/lib/optout/registry";
 
 export type GenerateFlowResult = { ok: true; flowJson: string } | { ok: false; error: string };
 export async function generateFlowAction(request: string): Promise<GenerateFlowResult> {
@@ -90,8 +93,13 @@ export async function sendFlowAction(input: {
 
   const settings = await getOrgSettings(db, orgId);
 
-  const to = input.to.trim();
-  if (!to) return { ok: false, error: "Falta el número de destino" };
+  const rawTo = input.to.trim();
+  if (!rawTo) return { ok: false, error: "Falta el número de destino" };
+  const to = normalizePhone(rawTo, settings.defaultCountry);
+  if (!to) return { ok: false, error: "El número no es válido. Escríbelo con el indicativo, por ejemplo +57 300 123 4567." };
+  if (await isOptedOut(db, orgId, { phone: to })) {
+    return { ok: false, error: "Este contacto pidió no recibir más mensajes. No se le puede enviar." };
+  }
   if (!input.cta.trim()) return { ok: false, error: "Falta el texto del botón (CTA)" };
   if (!input.bodyText.trim()) return { ok: false, error: "Falta el mensaje" };
 
@@ -104,9 +112,15 @@ export async function sendFlowAction(input: {
     });
 
     if ("error" in result) {
-      const msg = result.error.type === "outside_24h"
-        ? "El cliente debe haberte escrito en las últimas 24h"
-        : result.error.message;
+      const t = result.error.type;
+      const msg =
+        t === "outside_24h"
+          ? "El cliente debe haberte escrito en las últimas 24h"
+          : t === "undeliverable"
+            ? "Ese número no tiene WhatsApp o no se le puede entregar"
+            : t === "timeout"
+              ? "Meta no respondió a tiempo; puede que sí se haya enviado, revisa antes de reintentar"
+              : result.error.message;
       return { ok: false, error: msg };
     }
 
@@ -116,7 +130,9 @@ export async function sendFlowAction(input: {
   }
 }
 
-export type SendFlowBatchResult = { ok: true; campaignId: string; total: number } | { ok: false; error: string };
+export type SendFlowBatchResult =
+  | { ok: true; campaignId: string; total: number; invalid: number; duplicates: number; optedOut: number }
+  | { ok: false; error: string };
 export async function sendFlowBatchAction(input: {
   flowId: string;
   flowName: string;
@@ -131,14 +147,28 @@ export async function sendFlowBatchAction(input: {
   if (!input.cta.trim()) return { ok: false, error: "Falta el texto del botón (CTA)" };
   if (!input.bodyText.trim()) return { ok: false, error: "Falta el mensaje" };
 
-  const phones = [
-    ...new Set(
-      input.phones
-        .map((p) => p.replace(/[^0-9+]/g, "").trim())
-        .filter((p) => p.length >= 7),
-    ),
-  ];
-  if (phones.length === 0) return { ok: false, error: "Agrega al menos un número válido" };
+  const settings = await getOrgSettings(db, orgId);
+  // E.164 con el país de la org: el opt-out y la deduplicación comparan el mismo formato.
+  const phones: string[] = [];
+  const seen = new Set<string>();
+  let invalid = 0;
+  let duplicates = 0;
+  for (const raw of input.phones) {
+    const phone = normalizePhone(raw.replace(/[^0-9+]/g, "").trim(), settings.defaultCountry);
+    if (!phone) {
+      invalid++;
+      continue;
+    }
+    if (seen.has(phone)) {
+      duplicates++;
+      continue;
+    }
+    seen.add(phone);
+    phones.push(phone);
+  }
+  if (phones.length === 0) {
+    return { ok: false, error: `Agrega al menos un número válido (${invalid} filas descartadas por número inválido).` };
+  }
 
   try {
     const planJson = JSON.stringify({
@@ -148,7 +178,7 @@ export async function sendFlowBatchAction(input: {
       bodyText: input.bodyText,
     });
 
-    const { campaignId, total } = await createCampaign(db, {
+    const { campaignId, total, optedOut } = await createCampaign(db, {
       orgId,
       createdBy: session.user.id,
       name: input.flowName,
@@ -160,12 +190,17 @@ export async function sendFlowBatchAction(input: {
       recipients: phones.map((phone) => ({ phone, params: {} })),
     });
 
+    if (total === 0) {
+      await deleteCampaign(db, orgId, campaignId);
+      return { ok: false, error: "Todos esos contactos están dados de baja." };
+    }
+
     // Kick off the worker (fire-and-forget)
     void getWorker(db)
       .runCampaign(campaignId)
       .catch((e) => console.error("flow sender error", e));
 
-    return { ok: true, campaignId, total };
+    return { ok: true, campaignId, total, invalid, duplicates, optedOut };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Error al crear la campaña" };
   }

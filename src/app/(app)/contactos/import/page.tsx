@@ -29,10 +29,11 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
+import { MAX_IMPORT_BYTES, MAX_IMPORT_ROWS } from "@/lib/contacts/limits";
 import { commitImportAction, validateImportAction } from "../actions";
 
 type ExcelRow = Record<string, string>;
-type Preview = Awaited<ReturnType<typeof validateImportAction>>;
+type Preview = Extract<Awaited<ReturnType<typeof validateImportAction>>, { ok: true }>;
 
 const NONE = "__none__";
 
@@ -50,6 +51,13 @@ export default function ImportPage() {
 	async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
 		const file = e.target.files?.[0];
 		if (!file) return;
+		if (file.size > MAX_IMPORT_BYTES) {
+			toast.error(
+				`El archivo pesa ${(file.size / 1024 / 1024).toFixed(1)} MB. El máximo es 5 MB; divídelo en varios archivos.`,
+			);
+			e.target.value = "";
+			return;
+		}
 		try {
 			const buf = await file.arrayBuffer();
 			const wb = read(buf);
@@ -60,6 +68,13 @@ export default function ImportPage() {
 			});
 			if (json.length === 0) {
 				toast.error("El archivo está vacío");
+				return;
+			}
+			if (json.length > MAX_IMPORT_ROWS) {
+				toast.error(
+					`El archivo tiene ${json.length.toLocaleString("es-CO")} filas. El máximo es ${MAX_IMPORT_ROWS.toLocaleString("es-CO")}; divídelo en varios archivos.`,
+				);
+				e.target.value = "";
 				return;
 			}
 			const cols = Object.keys(json[0] as ExcelRow);
@@ -94,8 +109,12 @@ export default function ImportPage() {
 					emailCol: emailCol || undefined,
 					customCols: [],
 				});
+				if (!res.ok) {
+					toast.error(res.error);
+					return;
+				}
 				setPreview(res);
-				if (res.valid.length === 0) {
+				if (res.validCount === 0) {
 					toast.warning(
 						"No encontré contactos válidos. Revisa el mapeo de columnas.",
 					);
@@ -116,8 +135,13 @@ export default function ImportPage() {
 					emailCol: emailCol || undefined,
 					customCols: [],
 				});
-				const created = res.totalValid;
-				toast.success(`Importados ${created} contactos`);
+				if (!res.ok) {
+					toast.error(res.error);
+					return;
+				}
+				toast.success(
+					`${res.inserted} creados, ${res.updated} actualizados, ${res.invalid} inválidos, ${res.duplicates} duplicados en el archivo`,
+				);
 				router.push("/contactos");
 			} catch (err) {
 				console.error(err);
@@ -152,8 +176,8 @@ export default function ImportPage() {
 				</h1>
 				<p className="text-sm text-muted-foreground">
 					Sube un CSV o Excel. Auto-detectamos las columnas y puedes ajustarlas
-					antes de confirmar. Los duplicados se actualizan sin sobrescribir
-					opt-outs.
+					antes de confirmar. Los contactos que ya existen se actualizan sin borrar
+					sus datos ni sus bajas. Máximo 5 MB o 20.000 filas por archivo.
 				</p>
 			</header>
 
@@ -349,28 +373,28 @@ export default function ImportPage() {
 						<div className="grid grid-cols-3 gap-3">
 							<Stat
 								label="Válidos"
-								value={preview.valid.length}
+								value={preview.validCount}
 								icon={<CheckCircle2Icon className="size-4 text-emerald-600" />}
 							/>
 							<Stat
 								label="Inválidos"
-								value={preview.invalid.length}
+								value={preview.invalidCount}
 								icon={<XCircleIcon className="size-4 text-red-600" />}
 							/>
 							<Stat label="Duplicados" value={preview.duplicateCount} />
 						</div>
 
-						{preview.invalid.length > 0 && (
+						{preview.invalidCount > 0 && (
 							<div className="rounded-md border bg-muted/20 p-3">
 								<div className="mb-2 text-xs font-medium">
-									Filas inválidas (primeras 5)
+									Filas inválidas (primeras 20)
 								</div>
 								<ul className="space-y-1 text-xs text-muted-foreground">
-									{preview.invalid.slice(0, 5).map((inv, i) => (
+									{preview.sampleInvalid.map((inv, i) => (
 										<li key={i} className="flex items-center gap-2">
 											<XCircleIcon className="size-3 shrink-0 text-red-600" />
 											<span className="font-mono">
-												{String(inv.row[phoneCol] ?? "(vacío)")}
+												{inv.phone || "(vacío)"}
 											</span>
 											<span>·</span>
 											<span>{inv.reason}</span>
@@ -390,11 +414,11 @@ export default function ImportPage() {
 							</Button>
 							<Button
 								onClick={handleConfirm}
-								disabled={isPending || preview.valid.length === 0}
+								disabled={isPending || preview.validCount === 0}
 							>
 								{isPending
 									? "Importando…"
-									: `Importar ${preview.valid.length} contactos`}
+									: `Importar ${preview.validCount} contactos`}
 							</Button>
 						</div>
 					</CardContent>

@@ -10,8 +10,11 @@ describe("matchOptOut", () => {
   test("word boundary (STOPARD is not a match)", () => {
     expect(matchOptOut("stopard", kw)).toBe(false);
   });
-  test("phrase containing keyword", () => {
-    expect(matchOptOut("quiero unsubscribe por favor", kw)).toBe(true);
+  test("frase corta con la palabra (hasta 3 palabras)", () => {
+    expect(matchOptOut("unsubscribe por favor", kw)).toBe(true);
+  });
+  test("frase larga que solo menciona la palabra no da de baja", () => {
+    expect(matchOptOut("quiero unsubscribe por favor", kw)).toBe(false);
   });
   test("no match", () => {
     expect(matchOptOut("hola, cómo están?", kw)).toBe(false);

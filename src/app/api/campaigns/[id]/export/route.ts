@@ -2,12 +2,8 @@ import { asc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db/client";
 import { requireOrg } from "@/lib/auth/session";
+import { toCsv } from "@/lib/format/csv";
 import { campaignRecipients, campaigns } from "@/lib/db/schema";
-
-function csvCell(v: string | null | undefined): string {
-  const s = v ?? "";
-  return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-}
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -21,18 +17,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     .where(eq(campaignRecipients.campaignId, id))
     .orderBy(asc(campaignRecipients.id));
 
-  const header = "nombre,telefono,estado,error,wamid,enviado_en";
-  const lines = rows.map((r) =>
-    [
-      csvCell(r.name),
-      csvCell(r.phone),
-      csvCell(r.status),
-      csvCell(r.error),
-      csvCell(r.wamid),
-      csvCell(r.sentAt ? r.sentAt.toISOString() : ""),
-    ].join(","),
+  const csv = toCsv(
+    ["nombre", "telefono", "estado", "error", "wamid", "enviado_en"],
+    rows.map((r) => [r.name, r.phone, r.status, r.error, r.wamid, r.sentAt ? r.sentAt.toISOString() : ""]),
   );
-  const csv = `${[header, ...lines].join("\n")}\n`;
 
   return new NextResponse(csv, {
     headers: {
