@@ -306,8 +306,15 @@
     {
       "idx": 43,
       "version": "6",
-      "when": 1795924973405,
-      "tag": "0043_tearful_hobgoblin",
+      "when": 1795924955966,
+      "tag": "0043_illegal_marvel_zombies",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1795928645134,
+      "tag": "0044_known_blizzard",
       "breakpoints": true
     }
   ]

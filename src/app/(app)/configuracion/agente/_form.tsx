@@ -37,6 +37,8 @@ export function AgentForm({ config }: { config: AgentConfig }) {
     monthlyCostCapCop: config.monthlyCostCapCop?.toString() ?? "",
     templateId: config.templateId ?? "",
     checkoutFlowId: config.checkoutFlowId ?? "",
+    readReceipts: config.readReceipts,
+    typingIndicator: config.typingIndicator,
   });
 
   const handleTemplateChange = (template: string | null) => {
@@ -62,6 +64,8 @@ export function AgentForm({ config }: { config: AgentConfig }) {
           advancedMode: advancedOpen,
           templateId: values.templateId || null,
           checkoutFlowId: values.checkoutFlowId.trim() || null,
+          readReceipts: values.readReceipts,
+          typingIndicator: values.typingIndicator,
         });
         toast.success("Configuración guardada");
         router.refresh();
@@ -150,6 +154,53 @@ export function AgentForm({ config }: { config: AgentConfig }) {
               Se usa cuando el agente no puede resolver la solicitud.
             </p>
           </div>
+
+          {/* Lo que ve el cliente en WhatsApp */}
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-medium">En WhatsApp</legend>
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="readReceipts"
+                checked={values.readReceipts}
+                onCheckedChange={(checked) =>
+                  setValues({ ...values, readReceipts: checked === true })
+                }
+                aria-describedby="readReceipts-help"
+              />
+              <div className="space-y-0.5">
+                <label htmlFor="readReceipts" className="text-sm cursor-pointer">
+                  Marcar como leído
+                </label>
+                <p id="readReceipts-help" className="text-xs text-muted-foreground">
+                  El cliente ve las palomitas azules cuando el agente o el equipo leen su mensaje. El contador de no leídos de la bandeja funciona igual.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="typingIndicator"
+                checked={values.readReceipts && values.typingIndicator}
+                disabled={!values.readReceipts}
+                onCheckedChange={(checked) =>
+                  setValues({ ...values, typingIndicator: checked === true })
+                }
+                aria-describedby="typingIndicator-help"
+              />
+              <div className="space-y-0.5">
+                <label
+                  htmlFor="typingIndicator"
+                  className={values.readReceipts ? "text-sm cursor-pointer" : "text-sm text-muted-foreground"}
+                >
+                  Mostrar «escribiendo…»
+                </label>
+                <p id="typingIndicator-help" className="text-xs text-muted-foreground">
+                  {values.readReceipts
+                    ? "El cliente ve que el agente está escribiendo mientras prepara la respuesta."
+                    : "WhatsApp solo muestra «escribiendo…» junto con el leído. Prende «Marcar como leído» para usarlo."}
+                </p>
+              </div>
+            </div>
+          </fieldset>
 
           {/* Advanced section toggle */}
           <div>

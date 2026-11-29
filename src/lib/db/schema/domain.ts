@@ -341,6 +341,10 @@ export const agentConfigs = sqliteTable("agent_configs", {
     .notNull()
     .default(false),
   checkoutFlowId: text("checkout_flow_id"),
+  /** Mostrar «escribiendo…» en WhatsApp mientras el agente prepara la respuesta. */
+  typingIndicator: integer("typing_indicator", { mode: "boolean" }).notNull().default(true),
+  /** Marcar como leídos (palomitas azules) los mensajes entrantes en WhatsApp. */
+  readReceipts: integer("read_receipts", { mode: "boolean" }).notNull().default(true),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
 });
 

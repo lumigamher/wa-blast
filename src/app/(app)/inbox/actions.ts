@@ -20,6 +20,7 @@ import { addSticker, listStickers } from "@/lib/inbox/stickers";
 import { listTemplates, credsFromSettings } from "@/lib/meta/graph";
 import { pauseAgent, setAgentPaused } from "@/lib/agent/pause";
 import { getAgentConfig } from "@/lib/agent/config";
+import { metaReadRequest } from "@/lib/agent/read-receipt";
 import { createLabel, deleteLabel, setConversationLabels, listLabels, labelsByConversation } from "@/lib/inbox/labels";
 import type { ButtonSpec } from "@/lib/meta/types";
 
@@ -182,12 +183,16 @@ export async function markReadAction(conversationId: string): Promise<void> {
   const { orgId } = await requireOrg();
   await markConversationRead(db, orgId, conversationId);
 
-  // Best-effort: call Meta markRead with last inbound wamid + typing
+  // Lo de arriba es el leído interno (contador de la bandeja del equipo) y va
+  // siempre. Lo de abajo es el recibo que ve el cliente en WhatsApp: solo si la
+  // org lo tiene prendido en Configuración › Agente. Best-effort.
   try {
+    const req = metaReadRequest(await getAgentConfig(db, orgId), { wantTyping: true });
+    if (!req) return;
     const settings = await getOrgSettings(db, orgId);
     const wamid = await getLastInboundWamid(db, orgId, conversationId);
     if (wamid) {
-      await markRead(settings, { wamid, typing: true });
+      await markRead(settings, { wamid, typing: req.typing });
     }
   } catch {
     // Ignore errors from Meta call; local mark as read already succeeded

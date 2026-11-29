@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "bac3d79c-7f56-489d-a9fe-798888192f23",
+  "id": "15e5228f-af59-4529-b97a-5fa4beae3467",
   "prevId": "e3a0a1a5-0bf4-4f1a-a066-24ad7d51f5f6",
   "tables": {
     "account": {
@@ -795,6 +795,22 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "typing_indicator": {
+          "name": "typing_indicator",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
+        },
+        "read_receipts": {
+          "name": "read_receipts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
         },
         "updated_at": {
           "name": "updated_at",
@@ -3568,48 +3584,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "medusa_cart_id": {
-          "name": "medusa_cart_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "medusa_order_id": {
-          "name": "medusa_order_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "medusa_display_id": {
-          "name": "medusa_display_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "medusa_order_url": {
-          "name": "medusa_order_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "link_pago_url": {
-          "name": "link_pago_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "link_pago_vence_at": {
-          "name": "link_pago_vence_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -3624,13 +3598,6 @@
           "columns": [
             "org_id",
             "created_at"
-          ],
-          "isUnique": false
-        },
-        "orders_medusa_cart_idx": {
-          "name": "orders_medusa_cart_idx",
-          "columns": [
-            "medusa_cart_id"
           ],
           "isUnique": false
         }
