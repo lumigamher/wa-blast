@@ -1,0 +1,217 @@
+import { createHmac } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { makeTestDb } from "@/lib/db/test-db";
+import {
+  conversationNotes,
+  conversations,
+  messages,
+  organization,
+  organizationSettings,
+  orders,
+} from "@/lib/db/schema";
+import { encrypt } from "@/lib/crypto/encrypt";
+import { sendTemplate, sendText } from "@/lib/meta/client";
+import { textoPagoRecibido } from "./mensajes";
+import { atenderAvisoPedido, type AvisoPedido, firmaValida } from "./aviso-pedido";
+
+vi.mock("@/lib/meta/client", () => ({
+  sendText: vi.fn(async () => ({ wamid: "wamid.texto" })),
+  sendTemplate: vi.fn(async () => ({ wamid: "wamid.plantilla" })),
+}));
+
+const AHORA = new Date("2026-11-28T19:00:00.000Z");
+const HORA = 60 * 60 * 1000;
+
+const AVISO: AvisoPedido = {
+  orderId: "order_1",
+  displayId: 1234,
+  cartId: "cart_1",
+  total: 77700,
+  metadata: { origen: "lula", lula_org_id: "o1", lula_conversacion_id: "c1", lula_pedido_id: "p1" },
+};
+
+async function montar(ultimoEntrante: Date) {
+  const { db } = makeTestDb();
+  await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: AHORA });
+  await db.insert(organizationSettings).values({
+    orgId: "o1",
+    metaPhoneId: "123",
+    metaAccessTokenEnc: encrypt("test-token"),
+    updatedAt: AHORA,
+  });
+  await db.insert(conversations).values({
+    id: "c1",
+    orgId: "o1",
+    phone: "+573001234567",
+    lastMessageAt: ultimoEntrante,
+    unreadCount: 0,
+    createdAt: ultimoEntrante,
+  });
+  await db.insert(messages).values({
+    id: "m1",
+    conversationId: "c1",
+    orgId: "o1",
+    direction: "in",
+    type: "text",
+    body: "Ya pagué",
+    createdAt: ultimoEntrante,
+  });
+  await db.insert(orders).values({
+    id: "p1",
+    orgId: "o1",
+    conversationId: "c1",
+    totalCop: 77700,
+    status: "pendiente",
+    paymentMethod: "efipay_tienda",
+    shippingAddressJson: JSON.stringify({
+      linea1: "Cra 27 # 45-10",
+      ciudad: "Bucaramanga",
+      departamento: "Santander",
+      nombre: "Laura Gómez",
+      correo: "laura@correo.co",
+    }),
+    medusaCartId: "cart_1",
+    createdAt: AHORA,
+  });
+  return db;
+}
+
+const pedido = async (db: Awaited<ReturnType<typeof montar>>) =>
+  (await db.select().from(orders).where(eq(orders.id, "p1")))[0];
+const notas = async (db: Awaited<ReturnType<typeof montar>>) =>
+  (await db.select().from(conversationNotes)).map((n) => n.body);
+
+describe("atenderAvisoPedido", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AHORA);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it("marca pagado con el link del admin y confirma por texto dentro de 24h", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, AVISO);
+    expect(r).toEqual({ status: 200 });
+    const p = await pedido(db);
+    expect(p.status).toBe("pagado");
+    expect(p.medusaOrderId).toBe("order_1");
+    expect(p.medusaDisplayId).toBe(1234);
+    expect(p.medusaOrderUrl).toBe("https://admin.luladev.com/app/orders/order_1");
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendText).mock.calls[0][1]).toMatchObject({
+      to: { phone: "+573001234567" },
+      body: textoPagoRecibido("Laura", 77700, 1234),
+    });
+    expect(sendTemplate).not.toHaveBeenCalled();
+    const salientes = await db.select().from(messages).where(eq(messages.direction, "out"));
+    expect(salientes).toHaveLength(1);
+    expect(salientes[0].body).toBe(textoPagoRecibido("Laura", 77700, 1234));
+    expect(await notas(db)).toEqual([]);
+  });
+
+  it("aviso repetido no confirma dos veces", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    const a = await atenderAvisoPedido(db, AVISO);
+    const b = await atenderAvisoPedido(db, AVISO);
+    expect(a).toEqual({ status: 200 });
+    expect(b).toEqual({ status: 200 });
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("cartId distinto responde 404 y no toca el pedido", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, { ...AVISO, cartId: "cart_otro" });
+    expect(r).toEqual({ status: 404 });
+    const p = await pedido(db);
+    expect(p.status).toBe("pendiente");
+    expect(p.medusaOrderId).toBeNull();
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it("sin lula_pedido_id responde 404", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, { ...AVISO, metadata: { origen: "lula" } });
+    expect(r).toEqual({ status: 404 });
+    expect((await pedido(db)).status).toBe("pendiente");
+  });
+
+  it("fuera de 24h usa la plantilla pedido_pagado", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 30 * HORA));
+    const r = await atenderAvisoPedido(db, AVISO);
+    expect(r).toEqual({ status: 200 });
+    expect(sendText).not.toHaveBeenCalled();
+    expect(sendTemplate).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendTemplate).mock.calls[0][1]).toEqual({
+      to: { phone: "+573001234567", bsuid: null },
+      templateName: "pedido_pagado",
+      language: "es",
+      components: [
+        {
+          type: "body",
+          parameters: [
+            { type: "text", text: "Laura" },
+            { type: "text", text: "$77.700" },
+            { type: "text", text: "1234" },
+          ],
+        },
+      ],
+    });
+    const salientes = await db.select().from(messages).where(eq(messages.direction, "out"));
+    expect(salientes).toHaveLength(1);
+    expect(salientes[0].type).toBe("template");
+    expect(salientes[0].status).toBe("sent");
+  });
+
+  it("plantilla rechazada deja nota y sigue en 200", async () => {
+    vi.mocked(sendTemplate).mockResolvedValueOnce({
+      error: { code: 132001, message: "Template does not exist", type: "unknown" },
+    });
+    const db = await montar(new Date(AHORA.getTime() - 30 * HORA));
+    const r = await atenderAvisoPedido(db, AVISO);
+    expect(r).toEqual({ status: 200 });
+    expect((await pedido(db)).status).toBe("pagado");
+    expect(await notas(db)).toEqual(["No se pudo confirmar por WhatsApp: el correo de Medusa ya le llegó"]);
+    const salientes = await db.select().from(messages).where(eq(messages.direction, "out"));
+    expect(salientes[0].status).toBe("failed");
+  });
+
+  it("un error al confirmar no cambia el 200", async () => {
+    vi.mocked(sendText).mockRejectedValueOnce(new Error("red caída"));
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, AVISO);
+    expect(r).toEqual({ status: 200 });
+    expect((await pedido(db)).status).toBe("pagado");
+  });
+
+  it("total distinto deja nota pero marca pagado", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, { ...AVISO, total: 80000 });
+    expect(r).toEqual({ status: 200 });
+    expect((await pedido(db)).status).toBe("pagado");
+    expect(await notas(db)).toEqual(["Medusa cobró $80.000 y Lula tenía $77.700"]);
+    expect(vi.mocked(sendText).mock.calls[0][1]).toMatchObject({
+      body: textoPagoRecibido("Laura", 80000, 1234),
+    });
+  });
+});
+
+describe("firmaValida", () => {
+  const SECRETO = "s".repeat(32);
+  const cuerpo = JSON.stringify(AVISO);
+  const firma = createHmac("sha256", SECRETO).update(cuerpo).digest("hex");
+
+  it("firma mala no pasa firmaValida", () => {
+    expect(firmaValida(cuerpo, "a".repeat(64), SECRETO)).toBe(false);
+    expect(firmaValida(cuerpo, null, SECRETO)).toBe(false);
+    expect(firmaValida(cuerpo, "corta", SECRETO)).toBe(false);
+    expect(firmaValida(`${cuerpo} `, firma, SECRETO)).toBe(false);
+  });
+
+  it("firma correcta pasa", () => {
+    expect(firmaValida(cuerpo, firma, SECRETO)).toBe(true);
+  });
+});

@@ -38,6 +38,9 @@ const schema = z.object({
   EFIPAY_WEBHOOK_TOKEN: z.string().optional(),
   EFIPAY_BASE_URL: z.string().url().default("https://sag.efipay.co/api/v1"),
 
+  // Secreto compartido con la tienda Medusa para firmar el aviso de pedido pagado.
+  LULA_TIENDA_WEBHOOK_SECRET: z.string().min(32).optional(),
+
   ADMIN_EMAILS: z.string().default(""),
 });
 
