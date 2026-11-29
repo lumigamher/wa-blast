@@ -16,6 +16,7 @@ import { escalarHumano } from "./builtin/escalar-humano";
 import { generarLinkPagoTool } from "./builtin/generar-link-pago";
 import { guardarDireccionEnvio } from "./builtin/guardar-direccion-envio";
 import { mediosDePago } from "./builtin/medios-de-pago";
+import { cobrarEnTienda } from "./builtin/cobrar-en-tienda";
 import { opcionesEnvioTienda } from "./builtin/opciones-envio-tienda";
 import { registrarPago } from "./builtin/registrar-pago";
 import { recopilarDatos } from "./builtin/recopilar-datos";
@@ -28,6 +29,7 @@ export const BUILTIN_TOOLS: Record<string, AgentTool> = {
   buscar_producto: buscarProducto,
   calcular_total: calcularTotal,
   consultar_disponibilidad: consultarDisponibilidad,
+  cobrar_en_tienda: cobrarEnTienda,
   cotizar_envio: cotizarEnvio,
   crear_pedido: crearPedido,
   enviar_archivo: enviarArchivo,

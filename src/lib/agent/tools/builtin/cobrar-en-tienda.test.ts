@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTestDb } from "@/lib/db/test-db";
+import { conversations, organization, organizationSettings, orders } from "@/lib/db/schema";
+import { encrypt } from "@/lib/crypto/encrypt";
+import { sendText } from "@/lib/meta/client";
+import { ErrorTienda, type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "@/lib/tienda/medusa-store";
+import { textoResumen } from "@/lib/tienda/mensajes";
+import { opcionesEnvioTienda } from "./opciones-envio-tienda";
+import { cobrarEnTienda } from "./cobrar-en-tienda";
+
+vi.mock("@/lib/tienda/medusa-store", async (original) => ({
+  ...(await original<typeof import("@/lib/tienda/medusa-store")>()),
+  tiendaDeOrg: vi.fn(),
+}));
+vi.mock("@/lib/meta/client", () => ({ sendText: vi.fn(async () => ({ wamid: "wamid.1" })) }));
+
+const BOLSA: BolsaMedusa = {
+  id: "cart_1",
+  total: 77700,
+  shipping_total: 12000,
+  email: "laura@correo.co",
+  items: [
+    { variant_id: "var_a", title: "Cargador Xiaomi 20W", variant_title: null, quantity: 1, unit_price: 39900 },
+    { variant_id: "var_b", title: "Cable USB-C", variant_title: "1 m", quantity: 2, unit_price: 12900 },
+  ],
+  metadata: null,
+};
+
+const OPCIONES = [
+  { clave: "fija", nombre: "Envío Bucaramanga", precio: 8000, dias: null },
+  { clave: "t:interrapidisimo", nombre: "interrapidisimo", precio: 12000, dias: 2 },
+];
+
+const DATOS = {
+  items: [
+    { variantId: "var_a", cantidad: 1 },
+    { variantId: "var_b", cantidad: 2 },
+  ],
+  cliente: { nombre: "Laura Gómez", correo: "laura@correo.co" },
+  direccion: { linea1: "Cra 27 # 45-10", linea2: "Apto 301", ciudad: "Bucaramanga", departamento: "Santander" },
+};
+
+const VENCE = new Date("2026-11-28T20:45:00.000Z"); // 3:45 p. m. en Bogotá
+const LINK = { url: "https://pagos.efipay.co/link/abc", vence: VENCE, monto: 77700 };
+const NOTA = "El resumen y el link ya le llegaron al cliente. No repitas cifras ni el link.";
+
+function fakeStore(): { [K in keyof MedusaStore]: ReturnType<typeof vi.fn> } {
+  return {
+    crearBolsa: vi.fn(async () => BOLSA),
+    cambiarItems: vi.fn(async () => BOLSA),
+    ponerDireccion: vi.fn(async () => BOLSA),
+    opcionesDeEnvio: vi.fn(async () => OPCIONES),
+    aplicarEnvio: vi.fn(async () => BOLSA),
+    crearLink: vi.fn(async () => LINK),
+    linkVivo: vi.fn(async () => null),
+    leerBolsa: vi.fn(async () => BOLSA),
+  };
+}
+
+async function montar() {
+  const { db } = makeTestDb();
+  await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+  await db.insert(organizationSettings).values({
+    orgId: "o1",
+    metaPhoneId: "123",
+    metaAccessTokenEnc: encrypt("test-token"),
+    updatedAt: new Date(),
+  });
+  await db.insert(conversations).values({
+    id: "c1",
+    orgId: "o1",
+    phone: "+573001234567",
+    lastMessageAt: new Date(),
+    unreadCount: 0,
+    createdAt: new Date(),
+  });
+  const store = fakeStore();
+  vi.mocked(tiendaDeOrg).mockResolvedValue(store as unknown as MedusaStore);
+  const ctx = { db, orgId: "o1", conversationId: "c1" };
+  // Deja el pedido pendiente con las opciones ya mostradas, como tras opciones_envio_tienda.
+  const preparar = async () => {
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    vi.mocked(sendText).mockClear();
+    vi.mocked(store.crearLink).mockClear();
+    vi.mocked(store.aplicarEnvio).mockClear();
+  };
+  return { db, store, ctx, preparar };
+}
+
+describe("cobrar_en_tienda", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T19:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it("aplica el envío, crea el link y guarda las cifras de Medusa", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    await preparar();
+
+    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+
+    expect(r).toEqual({ ok: true, data: { enviado: true, venceA: "3:45 p. m.", nota: NOTA } });
+    expect(JSON.stringify(r)).not.toContain("$");
+    expect(store.aplicarEnvio).toHaveBeenCalledWith("cart_1", "t:interrapidisimo", "Bucaramanga");
+    expect(store.crearLink).toHaveBeenCalledTimes(1);
+    const [pedido] = await db.select().from(orders);
+    // El total es el de Medusa, no una suma propia (los ítems suman 65.700).
+    expect(pedido?.totalCop).toBe(BOLSA.total);
+    expect(pedido?.linkPagoUrl).toBe(LINK.url);
+    expect(JSON.parse(pedido?.shippingQuoteJson ?? "{}")).toEqual({
+      clave: "t:interrapidisimo",
+      nombre: "interrapidisimo",
+      precio: 12000,
+    });
+    expect(vi.mocked(sendText).mock.calls[0]?.[1]).toMatchObject({
+      body: textoResumen(BOLSA, "interrapidisimo", LINK),
+    });
+  });
+
+  it("llamarla dos veces no crea dos sesiones", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    await preparar();
+
+    await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+    store.linkVivo.mockResolvedValue(LINK);
+    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+
+    expect(r.ok).toBe(true);
+    expect(store.crearLink).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendText)).toHaveBeenCalledTimes(2);
+    expect((await db.select().from(orders))[0]?.totalCop).toBe(BOLSA.total);
+  });
+
+  it("transportadora que ya no se ofrece devuelve el error para volver a elegir", async () => {
+    const { store, ctx, preparar } = await montar();
+    await preparar();
+    const msg = "Esa transportadora ya no está disponible. Muéstrale las opciones otra vez.";
+    store.aplicarEnvio.mockRejectedValue(new ErrorTienda(msg, true));
+
+    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+
+    expect(r).toEqual({ ok: false, error: msg });
+    expect(store.crearLink).not.toHaveBeenCalled();
+    expect(vi.mocked(sendText)).not.toHaveBeenCalled();
+  });
+
+  it("sin pedido pendiente de la tienda responde error", async () => {
+    const { store, ctx } = await montar();
+
+    const r = await cobrarEnTienda.run({ clave: "fija" }, ctx);
+
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("pedido pendiente");
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
+
+  it("volver a cobrar con la misma clave después de que venció el link", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    await preparar();
+
+    expect((await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx)).ok).toBe(true);
+    // El link venció: linkVivo ya devuelve null. La clave sale del envío guardado.
+    store.linkVivo.mockResolvedValue(null);
+    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+
+    expect(r).toEqual({ ok: true, data: { enviado: true, venceA: "3:45 p. m.", nota: NOTA } });
+    expect(store.crearLink).toHaveBeenCalledTimes(2);
+    expect((await db.select().from(orders))[0]?.totalCop).toBe(BOLSA.total);
+  });
+});
