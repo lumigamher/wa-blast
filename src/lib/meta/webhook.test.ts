@@ -54,6 +54,17 @@ describe("webhookPayloadSchema", () => {
     );
     expect(r.success).toBe(true);
   });
+
+  it("acepta un contacto con el perfil sin nombre y el username adentro (nov-2026)", () => {
+    const r = webhookPayloadSchema.safeParse(
+      payload({
+        metadata: { phone_number_id: "123" },
+        contacts: [{ wa_id: "573001112233", user_id: "US.1", profile: { username: "juanda" } }],
+        statuses: [{ id: "wamid.4", status: "read", timestamp: "1786000000", recipient_id: "573001112233" }],
+      }),
+    );
+    expect(r.success).toBe(true);
+  });
 });
 
 describe("identityFromWebhook", () => {
@@ -64,6 +75,11 @@ describe("identityFromWebhook", () => {
 
   it("saca el BSUID y el username cuando no hay teléfono", () => {
     const id = identityFromWebhook(SOLO_BSUID.messages[0], SOLO_BSUID.contacts[0]);
+    expect(id).toEqual({ phone: null, bsuid: "US.13491208655302741918", username: "juanda" });
+  });
+
+  it("toma el username de adentro del perfil si no viene afuera", () => {
+    const id = identityFromWebhook(SOLO_BSUID.messages[0], { user_id: "US.13491208655302741918", profile: { username: "juanda" } });
     expect(id).toEqual({ phone: null, bsuid: "US.13491208655302741918", username: "juanda" });
   });
 

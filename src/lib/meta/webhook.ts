@@ -36,7 +36,11 @@ export const webhookPayloadSchema = z.object({
                   wa_id: z.string().optional(),
                   user_id: z.string().optional(),
                   username: z.string().optional(),
-                  profile: z.object({ name: z.string() }).optional(),
+                  // Con username, Meta puede mandar el perfil sin nombre y con
+                  // el username adentro: { profile: { username } } (nov-2026).
+                  profile: z
+                    .object({ name: z.string().optional(), username: z.string().optional() })
+                    .optional(),
                 }),
               )
               .optional(),
@@ -103,12 +107,12 @@ export type WebhookPayload = z.infer<typeof webhookPayloadSchema>;
  */
 export function identityFromWebhook(
   msg: { from?: string; from_user_id?: string } | undefined,
-  contact: { wa_id?: string; user_id?: string; username?: string } | undefined,
+  contact: { wa_id?: string; user_id?: string; username?: string; profile?: { name?: string; username?: string } } | undefined,
 ): { phone: string | null; bsuid: string | null; username: string | null } {
   const rawPhone = msg?.from ?? contact?.wa_id ?? null;
   return {
     phone: rawPhone ? "+" + rawPhone.replace(/^\+/, "") : null,
     bsuid: msg?.from_user_id ?? contact?.user_id ?? null,
-    username: contact?.username ?? null,
+    username: contact?.username ?? contact?.profile?.username ?? null,
   };
 }
