@@ -419,3 +419,48 @@ describe("firmaValida", () => {
     expect(firmaValida(cuerpo, firma, SECRETO)).toBe(true);
   });
 });
+
+describe("atenderAvisoPedido: estados que no se pisan", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AHORA);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  const CANCELADO: AvisoPedido = { ...AVISO, tipo: "cancelado" };
+
+  it("cancelado sobre un pedido despachado: no cambia el estado y deja nota una sola vez", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    await db.update(orders).set({ status: "pagado", dispatchedAt: AHORA, medusaOrderId: "order_1" }).where(eq(orders.id, "p1"));
+    await atenderAvisoPedido(db, CANCELADO);
+    await atenderAvisoPedido(db, CANCELADO);
+    const p = await pedido(db);
+    expect(p.status).toBe("pagado");
+    expect(await notas(db)).toEqual(["La tienda canceló un pedido que ya está despachado; revísalo"]);
+  });
+
+  it("cancelado sobre un pedido sin despachar sigue cancelando", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    await atenderAvisoPedido(db, CANCELADO);
+    expect((await pedido(db)).status).toBe("cancelado");
+  });
+
+  it("pagado sobre un pedido cancelado a mano: se reactiva con nota", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    await db.update(orders).set({ status: "cancelado" }).where(eq(orders.id, "p1"));
+    await atenderAvisoPedido(db, AVISO);
+    expect((await pedido(db)).status).toBe("pagado");
+    expect(await notas(db)).toContain("Pedido reactivado porque el cliente pagó después de la cancelación");
+  });
+
+  it("pagado repetido no reenvía 'Recibimos tu pago' aunque el estado se haya movido", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    await atenderAvisoPedido(db, AVISO);
+    await atenderAvisoPedido(db, AVISO);
+    await atenderAvisoPedido(db, AVISO);
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+});

@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { updateOrderStatusAction, setOrderDispatchedAction } from "../../actions";
 import type { OrderStatus } from "@/lib/agent/catalog/orders";
+import { cop } from "@/lib/tienda/mensajes";
 
 type Address = { destinatario?: string; telefono?: string; departamento?: string; ciudad?: string; direccion?: string; barrio?: string; indicaciones?: string };
 type Quote = {
@@ -87,8 +88,7 @@ export function OrderDetail({
   const router = useRouter();
   const [pending, start] = useTransition();
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const fmt = (cop: number) =>
-    new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 }).format(cop);
+  const fmt = cop;
   const displayName = contactName || phone || "Sin cliente";
   const cancelled = status === "cancelado";
   const current = stepIndex(status, dispatched);
@@ -141,7 +141,7 @@ export function OrderDetail({
       {/* Header */}
       <div className="border-b px-4 pb-3 pt-4 pr-12">
         <div className="flex items-baseline justify-between gap-3">
-          <h1 className="text-lg font-bold">Pedido #{numero ?? "—"}</h1>
+          <h1 id="order-sheet-title" className="text-lg font-bold">Pedido #{numero ?? "—"}</h1>
           <span className="text-lg font-bold tabular-nums">{fmt(totalCop)}</span>
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground">

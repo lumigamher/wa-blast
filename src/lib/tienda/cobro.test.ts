@@ -134,3 +134,21 @@ describe("pedidoActivo", () => {
   });
 });
 
+
+describe("cancelarCobrosVencidos con pedidos despachados", () => {
+  it("no cancela un cobro vencido que ya se despachó", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    const ahora = new Date("2026-12-10T12:00:00.000Z");
+    const vence = new Date(ahora.getTime() - 49 * 3_600_000);
+    const base = { orgId: "o1", createdAt: ahora, paymentMethod: "efipay_tienda", linkPagoVenceAt: vence, status: "pendiente" as const };
+    await db.insert(orders).values([
+      { ...base, id: "despachado", dispatchedAt: ahora },
+      { ...base, id: "sinDespachar" },
+    ]);
+    expect(await cancelarCobrosVencidos(db, ahora)).toBe(1);
+    const estado = async (id: string) => (await db.select().from(orders).where(eq(orders.id, id)))[0].status;
+    expect(await estado("despachado")).toBe("pendiente");
+    expect(await estado("sinDespachar")).toBe("cancelado");
+  });
+});

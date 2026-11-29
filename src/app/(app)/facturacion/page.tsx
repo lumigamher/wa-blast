@@ -51,14 +51,17 @@ export default async function BillingPage({
   const sub = await getSubscription(db, orgId);
   const catalog = await getPlanCatalog(db);
   const params = await searchParams;
-  const upgradeModule =
-    typeof params.upgrade === "string" ? params.upgrade : undefined;
+  // Solo módulos conocidos: un ?upgrade= inventado no muestra banner.
+  const upgradeModule: ModuleId | undefined =
+    typeof params.upgrade === "string" && params.upgrade in MODULE_LABELS
+      ? (params.upgrade as ModuleId)
+      : undefined;
   const upgraded = params.upgraded === "1";
 
   // Determine minimum plan for the upgrade module
   let upgradeTargetId: string | undefined;
   if (upgradeModule) {
-    const mod = upgradeModule as ModuleId;
+    const mod = upgradeModule;
     for (const planId of ["esencial", "pro", "premium"] as const) {
       if (planHasModule(planId, mod)) {
         upgradeTargetId = planId;
@@ -66,6 +69,10 @@ export default async function BillingPage({
       }
     }
   }
+
+  // eslint-disable-next-line react-hooks/purity -- server component: se evalúa una vez por petición
+  const daysLeft = sub.status === "active" && sub.paidUntil ? Math.ceil((sub.paidUntil.getTime() - Date.now()) / (24 * 60 * 60 * 1000)) : null;
+  const porVencer = daysLeft !== null && daysLeft <= 5;
 
   return (
     <div className="space-y-6">
@@ -84,8 +91,14 @@ export default async function BillingPage({
 
       {upgradeModule && (
         <div className="rounded-md bg-blue-50 p-4 text-sm text-blue-700 dark:bg-blue-900/20 dark:text-blue-500">
-          Tu plan actual no incluye {MODULE_LABELS[upgradeModule as ModuleId]}.
+          Tu plan actual no incluye {MODULE_LABELS[upgradeModule]}.
           Mejora tu plan para activarlo.
+        </div>
+      )}
+
+      {porVencer && (
+        <div role="status" className="rounded-md bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-500">
+          Tu suscripción vence {daysLeft! <= 1 ? "en menos de un día" : `en ${daysLeft} días`}. Renuévala para no perder el acceso.
         </div>
       )}
 
@@ -139,6 +152,11 @@ export default async function BillingPage({
                 ))}
               </div>
             </div>
+            <CheckoutForm
+              buttonLabel={`Renovar ${PLANS[sub.planId].name} por 30 días más`}
+              action={startCheckoutAction}
+              planId={sub.planId}
+            />
           </CardContent>
         </Card>
       )}

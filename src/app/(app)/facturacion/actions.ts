@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { requireOrg } from "@/lib/auth/session";
+import { requireOrgAdmin } from "@/lib/auth/session";
 import { getPlanPriceCop } from "@/lib/billing/config";
 import { createCheckout, efipayCredsFromEnv } from "@/lib/billing/efipay";
 import {
@@ -22,11 +22,13 @@ import { env } from "@/lib/env";
 export async function startCheckoutAction(
   planId?: string,
 ): Promise<{ error: string } | never> {
-  const { orgId } = await requireOrg();
+  const auth = await requireOrgAdmin();
+  if (!auth.ok) return { error: auth.error };
+  const { orgId } = auth;
 
-  // Validate planId
-  const validPlanId: PlanId =
-    planId && isPlanId(planId) ? (planId as PlanId) : "esencial";
+  // Un plan inválido es un error: nunca se cae a "esencial" en silencio.
+  if (!planId || !isPlanId(planId)) return { error: "Plan inválido" };
+  const validPlanId: PlanId = planId;
 
   const creds = efipayCredsFromEnv();
   if (!creds) {
@@ -68,7 +70,9 @@ export async function startCheckoutAction(
 export async function upgradeAction(
   targetPlanId?: string,
 ): Promise<{ error: string } | never> {
-  const { orgId } = await requireOrg();
+  const auth = await requireOrgAdmin();
+  if (!auth.ok) return { error: auth.error };
+  const { orgId } = auth;
 
   // Validate targetPlanId
   if (!targetPlanId || !isPlanId(targetPlanId)) {

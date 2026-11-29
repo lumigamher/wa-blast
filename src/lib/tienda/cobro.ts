@@ -140,14 +140,6 @@ async function conLinkPorVencer(ctx: ToolContext): Promise<Pedido[]> {
     .orderBy(desc(orders.createdAt));
 }
 
-async function siguienteNumero(ctx: ToolContext): Promise<number> {
-  const [r] = await ctx.db
-    .select({ max: sql<number>`coalesce(max(${orders.numero}), 0)` })
-    .from(orders)
-    .where(eq(orders.orgId, ctx.orgId));
-  return (r?.max ?? 0) + 1;
-}
-
 /** Manda un texto al cliente y lo deja en la bandeja. Si Meta falla, lanza. */
 export async function enviarAlCliente(ctx: ToolContext, texto: string): Promise<void> {
   const conv = await conversacion(ctx);
@@ -219,17 +211,28 @@ export async function prepararBolsa(
   } else {
     // La fila va primero para que lula_pedido_id ya exista en la metadata de la bolsa.
     pedidoId = randomUUID();
-    await ctx.db.insert(orders).values({
-      id: pedidoId,
-      orgId: ctx.orgId,
-      conversationId: ctx.conversationId,
-      contactId: conv.contactId ?? null,
-      ...enPreparacion,
-      totalCop: 0,
-      numero: await siguienteNumero(ctx),
-      status: "pendiente",
-      paymentMethod: METODO,
-      createdAt: new Date(),
+    // El número (max+1) y el insert van en la misma transacción síncrona: dos cobros a la vez
+    // no sacan el mismo número. Pendiente (sin migración): índice único (org_id, numero).
+    ctx.db.transaction((tx) => {
+      const r = tx
+        .select({ max: sql<number>`coalesce(max(${orders.numero}), 0)` })
+        .from(orders)
+        .where(eq(orders.orgId, ctx.orgId))
+        .get();
+      tx.insert(orders)
+        .values({
+          id: pedidoId,
+          orgId: ctx.orgId,
+          conversationId: ctx.conversationId,
+          contactId: conv.contactId ?? null,
+          ...enPreparacion,
+          totalCop: 0,
+          numero: (r?.max ?? 0) + 1,
+          status: "pendiente",
+          paymentMethod: METODO,
+          createdAt: new Date(),
+        })
+        .run();
     });
     let bolsa: BolsaMedusa;
     try {
@@ -437,6 +440,7 @@ export async function cancelarCobrosVencidos(db: DB, ahora = new Date()): Promis
       and(
         inArray(orders.status, ["pendiente", "confirmado"]),
         isNull(orders.medusaOrderId),
+        isNull(orders.dispatchedAt),
         eq(orders.paymentMethod, METODO),
         isNotNull(orders.linkPagoVenceAt),
         lt(orders.linkPagoVenceAt, limite),

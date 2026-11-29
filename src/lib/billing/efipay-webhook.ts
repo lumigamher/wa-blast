@@ -25,9 +25,19 @@ export async function handleEfipayWebhook(
   const event = parseWebhookEvent(payload);
   if (!event || !event.approved) return { status: 200 };
 
+  // Extract amount from nested or flat payload
+  let amount: number | undefined;
+  const p = payload as Record<string, unknown>;
+  if (typeof p.transaction === "object" && p.transaction !== null) {
+    const tx = p.transaction as Record<string, unknown>;
+    amount = typeof tx.amount === "number" ? tx.amount : undefined;
+  } else {
+    amount = typeof p.amount === "number" ? p.amount : undefined;
+  }
+
   // Try to mark order as paid first
   if (event.candidateIds.length > 0) {
-    const orderMatched = await markOrderPaidByCheckout(db, event.candidateIds);
+    const orderMatched = await markOrderPaidByCheckout(db, event.candidateIds, amount);
     if (orderMatched) return { status: 200 };
   }
 
@@ -43,14 +53,12 @@ export async function handleEfipayWebhook(
 
   if (!checkout) return { status: 200 }; // ack para evitar reintentos eternos
 
-  // Extract amount from nested or flat payload
-  let amount: number | undefined;
-  const p = payload as Record<string, unknown>;
-  if (typeof p.transaction === "object" && p.transaction !== null) {
-    const tx = p.transaction as Record<string, unknown>;
-    amount = typeof tx.amount === "number" ? tx.amount : undefined;
-  } else {
-    amount = typeof p.amount === "number" ? p.amount : undefined;
+  // Pago menor al del checkout: no se activa nada, queda en el log para revisarlo.
+  if (amount !== undefined && checkout.amountCop != null && amount < checkout.amountCop) {
+    console.error(
+      `[efipay-webhook] checkout ${checkout.id} (org ${checkout.orgId}): aprobado ${amount} < esperado ${checkout.amountCop}; no se activó la suscripción`,
+    );
+    return { status: 200 };
   }
 
   const chargeId = `efipay_${event.chargeId}`;

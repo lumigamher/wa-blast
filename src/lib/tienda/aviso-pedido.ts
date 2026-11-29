@@ -83,6 +83,8 @@ async function pagado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 
 
   // Lo que pase de aquí en adelante nunca cambia el 200: el pago ya quedó registrado.
   try {
+    // Alguien lo canceló a mano (o venció el cobro) y el cliente pagó igual: queda constancia.
+    if (p.status === "cancelado") await nota(db, p, "Pedido reactivado porque el cliente pagó después de la cancelación");
     if (p.conversationId && aviso.total !== p.totalCop)
       await nota(db, p, `Medusa cobró ${cop(aviso.total)} y Lula tenía ${cop(p.totalCop)}`);
     await avisarAlCliente(db, p, {
@@ -103,6 +105,25 @@ async function pagado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 
  * escribe, eso lo hace una persona. Se cancela en cualquier estado del tablero que no sea cancelado.
  */
 async function cancelado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
+  // Ya salió: no se cambia el estado, solo queda la nota (una vez) para que una persona lo revise.
+  if (p.dispatchedAt) {
+    try {
+      const texto = "La tienda canceló un pedido que ya está despachado; revísalo";
+      const repetida = p.conversationId
+        ? (
+            await db
+              .select({ id: conversationNotes.id })
+              .from(conversationNotes)
+              .where(and(eq(conversationNotes.conversationId, p.conversationId), eq(conversationNotes.body, texto)))
+              .limit(1)
+          ).length > 0
+        : true;
+      if (!repetida) await nota(db, p, texto);
+    } catch (e) {
+      console.error("[tienda-pedido] no se pudo dejar la nota de cancelación", p.id, e);
+    }
+    return { status: 200 };
+  }
   const ganados = await db
     .update(orders)
     .set({ status: "cancelado", ...enlaceMedusa(aviso) })

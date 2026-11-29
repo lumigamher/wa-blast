@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 import { formatRelativeTime, minutesSince } from "@/lib/format/relative-time";
 import type { OrderListItem } from "@/lib/agent/catalog/orders";
+import { cop } from "@/lib/tienda/mensajes";
 import {
   getOrdersBoardData,
   setOrderDispatchedAction,
@@ -38,8 +39,19 @@ const COLUMNS: {
   { key: "despachados", title: "Despachados", icon: TruckIcon, accent: "text-muted-foreground", dot: "bg-zinc-400" },
 ];
 
-function formatCop(n: number): string {
-  return `$${n.toLocaleString("es-CO")}`;
+const formatCop = cop;
+
+const POLL_MS = 20000;
+
+/** Firma barata del tablero: si no cambió nada, no se reemplaza el estado (ni se re-renderiza). */
+function firmaTablero(d: OrdersBoardData): string {
+  const fila = (o: OrderListItem) =>
+    `${o.id}:${o.status}:${o.dispatchedAt?.getTime() ?? ""}:${o.totalCop}:${o.paymentMethod ?? ""}:${o.medusaOrderId ?? ""}:${o.shippingQuoteCop ?? ""}`;
+  return [
+    ...(["nuevos", "confirmados", "pagados", "despachados"] as const).map((k) => `${k}=${d.columns[k].map(fila).join(",")}`),
+    `can=${d.cancelados.map(fila).join(",")}`,
+    `hoy=${d.todayCount}/${d.todayTotalCop}`,
+  ].join("|");
 }
 
 /** Cobro de la tienda sin pedido de Medusa: el pago (y con él el despacho) lo confirma Medusa. */
@@ -74,6 +86,7 @@ function OrderCard({
   onDragStart,
   onDragEnd,
   isDragging = false,
+  onMove,
 }: {
   order: OrderListItem;
   column: BoardColumnKey;
@@ -84,6 +97,7 @@ function OrderCard({
   onDragStart?: (order: OrderListItem, column: BoardColumnKey) => void;
   onDragEnd?: () => void;
   isDragging?: boolean;
+  onMove?: (order: OrderListItem, from: BoardColumnKey, to: BoardColumnKey) => void;
 }) {
   const mins = minutesSince(order.createdAt);
   const urgent = column === "nuevos" && mins >= 10;
@@ -164,6 +178,25 @@ function OrderCard({
           )}
         </div>
       </div>
+      {onMove && (
+        <select
+          aria-label={`Mover pedido ${order.numero ?? ""} a otra columna`}
+          value=""
+          disabled={advancing}
+          onChange={(e) => {
+            const to = e.target.value as BoardColumnKey;
+            if (to) onMove(order, column, to);
+          }}
+          className="relative z-10 mt-2 w-full rounded-md border bg-background px-1.5 py-1 text-[11px] text-muted-foreground"
+        >
+          <option value="">Mover a…</option>
+          {COLUMNS.filter((c) => c.key !== column && !columnaBloqueada(order, c.key)).map((c) => (
+            <option key={c.key} value={c.key}>
+              {c.title}
+            </option>
+          ))}
+        </select>
+      )}
       {step && (
         <button
           type="button"
@@ -182,6 +215,10 @@ function OrderCard({
   );
 }
 
+function idsDelTablero(d: OrdersBoardData): string[] {
+  return [...Object.values(d.columns).flat(), ...d.cancelados].map((o) => o.id);
+}
+
 export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
   const router = useRouter();
   const [data, setData] = useState<OrdersBoardData>(initial);
@@ -191,33 +228,68 @@ export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
   const [dragging, setDragging] = useState<{ id: string; from: BoardColumnKey } | null>(null);
   const [dragOver, setDragOver] = useState<BoardColumnKey | null>(null);
   const [, startTransition] = useTransition();
-  const knownIds = useRef<Set<string>>(new Set(initial.columns.nuevos.map((o) => o.id)));
+  // Los ids que ya se vieron en cualquier columna: solo un pedido que nunca estuvo se anuncia.
+  const knownIds = useRef<Set<string>>(new Set(idsDelTablero(initial)));
+  const firma = useRef(firmaTablero(initial));
+  const fallos = useRef(0);
+  const [offline, setOffline] = useState(false);
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
 
-  // Polling cada 15s (visible y online), resaltando pedidos nuevos
+  // Sin conexión: aviso discreto; si además la sesión venció, a /login.
+  const alFallar = async () => {
+    fallos.current += 1;
+    setOffline(true);
+    if (fallos.current < 2) return;
+    try {
+      const r = await fetch("/api/auth/get-session", { cache: "no-store" });
+      const sesion = r.ok ? await r.json() : null;
+      if (r.ok && !sesion) window.location.assign("/login");
+    } catch {
+      // sigue sin red: se reintenta en el próximo ciclo
+    }
+  };
+
+  const aplicar = (fresh: OrdersBoardData) => {
+    fallos.current = 0;
+    setOffline(false);
+    const incoming = new Set<string>();
+    // Un cobro de la tienda en espera no es un "pedido nuevo": el cliente aún no paga.
+    for (const o of fresh.columns.nuevos) {
+      if (!knownIds.current.has(o.id) && !esperaPagoDeTienda(o)) incoming.add(o.id);
+    }
+    for (const id of idsDelTablero(fresh)) knownIds.current.add(id);
+    if (incoming.size > 0) {
+      setNewIds(incoming);
+      toast.info(incoming.size === 1 ? "Pedido nuevo recibido" : `${incoming.size} pedidos nuevos`);
+    }
+    const nueva = firmaTablero(fresh);
+    if (nueva === firma.current) return;
+    firma.current = nueva;
+    setData(fresh);
+  };
+
+  // Polling cada 20s (visible y online), resaltando pedidos nuevos
   useEffect(() => {
     const interval = setInterval(() => {
       if (document.hidden || !navigator.onLine) return;
       startTransition(async () => {
-        const fresh = await getOrdersBoardData();
-        const incoming = new Set<string>();
-        for (const o of fresh.columns.nuevos) {
-          if (!knownIds.current.has(o.id)) incoming.add(o.id);
-          knownIds.current.add(o.id);
+        try {
+          aplicar(await getOrdersBoardData());
+        } catch {
+          await alFallar();
         }
-        if (incoming.size > 0) {
-          setNewIds(incoming);
-          toast.info(incoming.size === 1 ? "Pedido nuevo recibido" : `${incoming.size} pedidos nuevos`);
-        }
-        setData(fresh);
       });
-    }, 15000);
+    }, POLL_MS);
     return () => clearInterval(interval);
   }, []);
 
   const refresh = () => {
     startTransition(async () => {
-      setData(await getOrdersBoardData());
+      try {
+        aplicar(await getOrdersBoardData());
+      } catch {
+        await alFallar();
+      }
     });
   };
 
@@ -246,17 +318,27 @@ export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
   };
 
   // Drop de una card en otra columna: traduce el movimiento a acciones de estado.
-  const moveTo = (to: BoardColumnKey) => {
-    if (!dragging) return;
-    const { id, from } = dragging;
+  const moveTo = (to: BoardColumnKey, drag = dragging) => {
+    if (!drag) return;
+    const { id, from } = drag;
     setDragging(null);
     setDragOver(null);
     if (from === to) return;
     const order = data.columns[from].find((o) => o.id === id);
-    if (!order) return;
+    if (!order) {
+      toast.error("Ese pedido ya no está en esa columna; el tablero se actualizó");
+      refresh();
+      return;
+    }
     if (columnaBloqueada(order, to)) {
       toast.error(SOLO_LA_TIENDA);
       return;
+    }
+    // Saltos de más de un paso (p. ej. Nuevos a Despachados) se confirman.
+    const orden = COLUMNS.map((c) => c.key);
+    if (Math.abs(orden.indexOf(to) - orden.indexOf(from)) > 1) {
+      const nombre = (k: BoardColumnKey) => COLUMNS.find((c) => c.key === k)?.title ?? k;
+      if (!window.confirm(`Pedido #${order.numero ?? ""}: de ${nombre(from)} a ${nombre(to)}, saltando pasos. ¿Seguro?`)) return;
     }
     setAdvancingId(id);
     startTransition(async () => {
@@ -316,6 +398,11 @@ export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
             <b className="text-foreground tabular-nums">{formatCop(data.todayTotalCop)}</b>
           </span>
         </div>
+        {offline && (
+          <span role="status" className="text-xs text-amber-600">
+            Sin conexión, reintentando…
+          </span>
+        )}
         <button
           type="button"
           onClick={() => setShowHistory((v) => !v)}
@@ -421,6 +508,7 @@ export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
                             onAdvance={advance}
                             advancing={advancingId === o.id}
                             draggable
+                            onMove={(ord, from, to) => moveTo(to, { id: ord.id, from })}
                             isDragging={dragging?.id === o.id}
                             onDragStart={(ord, col) => setDragging({ id: ord.id, from: col })}
                             onDragEnd={() => {

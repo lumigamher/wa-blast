@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import type { PlanId } from "@/lib/billing/plans";
+import { PLANS, type PlanId } from "@/lib/billing/plans";
 import type { DB } from "@/lib/db/client";
 import { subscriptionCharges, subscriptions } from "@/lib/db/schema";
 
@@ -31,7 +31,8 @@ export async function getSubscription(
 
 /**
  * Cambia el plan sin tocar el período (upgrades inmediatos ya cobrados).
- * Registra el cargo de prorrateo de forma idempotente.
+ * Registra el cargo de prorrateo de forma idempotente. El cargo y el cambio van en una
+ * sola transacción: no puede quedar el cargo registrado sin el plan.
  */
 export async function setPlan(
   db: DB,
@@ -44,24 +45,27 @@ export async function setPlan(
   },
 ): Promise<{ applied: boolean }> {
   const now = new Date();
-  const inserted = await db
-    .insert(subscriptionCharges)
-    .values({
-      id: input.chargeId,
-      orgId: input.orgId,
-      amountCop: input.amountCop ?? null,
-      source: input.source,
-      createdAt: now,
-    })
-    .onConflictDoNothing()
-    .returning();
-  if (inserted.length === 0) return { applied: false };
+  return db.transaction((tx) => {
+    const inserted = tx
+      .insert(subscriptionCharges)
+      .values({
+        id: input.chargeId,
+        orgId: input.orgId,
+        amountCop: input.amountCop ?? null,
+        source: input.source,
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .returning()
+      .all();
+    if (inserted.length === 0) return { applied: false };
 
-  await db
-    .update(subscriptions)
-    .set({ planId: input.planId, updatedAt: now })
-    .where(eq(subscriptions.orgId, input.orgId));
-  return { applied: true };
+    tx.update(subscriptions)
+      .set({ planId: input.planId, updatedAt: now })
+      .where(eq(subscriptions.orgId, input.orgId))
+      .run();
+    return { applied: true };
+  });
 }
 
 export async function hasActiveSubscription(
@@ -85,67 +89,58 @@ export async function applyCharge(
   const days = input.days ?? PERIOD_DAYS;
   const now = new Date();
 
-  // Fetch existing subscription state before attempting to insert charge
-  const existing = (
-    await db
-      .select()
-      .from(subscriptions)
-      .where(eq(subscriptions.orgId, input.orgId))
-  )[0];
+  // Todo en una transacción: cargo + período + plan se aplican juntos o no se aplican.
+  return db.transaction((tx) => {
+    const existing = tx.select().from(subscriptions).where(eq(subscriptions.orgId, input.orgId)).get();
 
-  const inserted = await db
-    .insert(subscriptionCharges)
-    .values({
-      id: input.chargeId,
-      orgId: input.orgId,
-      amountCop: input.amountCop ?? null,
-      source: input.source,
-      createdAt: now,
-    })
-    .onConflictDoNothing()
-    .returning();
+    const inserted = tx
+      .insert(subscriptionCharges)
+      .values({
+        id: input.chargeId,
+        orgId: input.orgId,
+        amountCop: input.amountCop ?? null,
+        source: input.source,
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .returning()
+      .all();
 
-  if (inserted.length === 0) {
-    // Charge already applied, return the existing paidUntil
-    const paidUntil = existing?.paidUntil ?? now;
-    return { applied: false, paidUntil };
-  }
+    if (inserted.length === 0) {
+      // El cargo ya estaba aplicado: se devuelve el período que hay.
+      return { applied: false, paidUntil: existing?.paidUntil ?? now };
+    }
 
-  const base =
-    existing?.paidUntil && existing.paidUntil.getTime() > now.getTime()
-      ? existing.paidUntil
-      : now;
-  const paidUntil = new Date(base.getTime() + days * DAY_MS);
+    const vigente = !!existing?.paidUntil && existing.paidUntil.getTime() > now.getTime();
+    const base = vigente && existing?.paidUntil ? existing.paidUntil : now;
+    const paidUntil = new Date(base.getTime() + days * DAY_MS);
 
-  await db
-    .insert(subscriptions)
-    .values({
-      orgId: input.orgId,
-      status: "active",
-      paidUntil,
-      updatedAt: now,
-      ...(input.planId ? { planId: input.planId } : {}),
-    })
-    .onConflictDoUpdate({
-      target: subscriptions.orgId,
-      set: {
+    // Un checkout viejo no baja de plan: si el plan vigente es mayor, se suman los días y se conserva.
+    let planId = input.planId;
+    if (planId && vigente && existing && PLANS[existing.planId].order > PLANS[planId].order) planId = existing.planId;
+
+    tx.insert(subscriptions)
+      .values({
+        orgId: input.orgId,
         status: "active",
         paidUntil,
         updatedAt: now,
-        ...(input.planId ? { planId: input.planId } : {}),
-      },
-    });
+        ...(planId ? { planId } : {}),
+      })
+      .onConflictDoUpdate({
+        target: subscriptions.orgId,
+        set: {
+          status: "active",
+          paidUntil,
+          updatedAt: now,
+          ...(planId ? { planId } : {}),
+        },
+      })
+      .run();
 
-  // Fetch back the actual paidUntil stored in the DB to ensure consistency
-  const stored = (
-    await db
-      .select()
-      .from(subscriptions)
-      .where(eq(subscriptions.orgId, input.orgId))
-  )[0];
-  const storedPaidUntil = stored?.paidUntil ?? paidUntil;
-
-  return { applied: true, paidUntil: storedPaidUntil };
+    const stored = tx.select().from(subscriptions).where(eq(subscriptions.orgId, input.orgId)).get();
+    return { applied: true, paidUntil: stored?.paidUntil ?? paidUntil };
+  });
 }
 
 export async function setSuspended(

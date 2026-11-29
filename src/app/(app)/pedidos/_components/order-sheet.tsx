@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { XIcon } from "lucide-react";
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Panel lateral que muestra el detalle de un pedido sobre el tablero. */
 export function OrderSheet({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const panelRef = useRef<HTMLDivElement>(null);
   // En navegación suave el slot paralelo retiene su contenido: el sheet solo
   // es visible mientras la URL sea /pedidos/<id>.
   const isOpen = /^\/pedidos\/.+/.test(pathname);
@@ -15,14 +19,42 @@ export function OrderSheet({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!isOpen) return;
+    // Quién tenía el foco al abrir (la card del pedido): a ese elemento vuelve al cerrar.
+    const origen = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape") {
+        close();
+        return;
+      }
+      if (e.key !== "Tab" || !panelRef.current) return;
+      // Tab atrapado dentro del panel.
+      const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      if (items.length === 0) {
+        e.preventDefault();
+        panelRef.current.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const activo = document.activeElement;
+      if (e.shiftKey && (activo === first || activo === panelRef.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && activo === last) {
+        e.preventDefault();
+        first.focus();
+      } else if (!panelRef.current.contains(activo)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = "";
+      if (origen?.isConnected) origen.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
@@ -34,10 +66,18 @@ export function OrderSheet({ children }: { children: React.ReactNode }) {
       <button
         type="button"
         aria-label="Cerrar detalle"
+        tabIndex={-1}
         className="absolute inset-0 bg-black/30"
         onClick={close}
       />
-      <div className="absolute inset-y-0 right-0 flex w-full max-w-[480px] flex-col overflow-hidden border-l bg-background shadow-2xl md:my-3 md:mr-3 md:h-auto md:rounded-lg md:border">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="order-sheet-title"
+        tabIndex={-1}
+        className="absolute inset-y-0 right-0 flex w-full max-w-[480px] flex-col overflow-hidden border-l bg-background shadow-2xl outline-none md:my-3 md:mr-3 md:h-auto md:rounded-lg md:border"
+      >
         <button
           type="button"
           onClick={close}
