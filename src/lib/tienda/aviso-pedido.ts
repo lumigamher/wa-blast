@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { contacts, conversationNotes, conversations, messages, orders } from "@/lib/db/schema";
 import { sendTemplate, sendText } from "@/lib/meta/client";
@@ -122,33 +122,38 @@ async function cancelado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ statu
 }
 
 /**
- * Medusa despachó el pedido: Lula guarda `dispatchedAt` y la guía en `shippingQuoteJson.guia`
- * y le avisa al cliente una sola vez. Sin número de guía solo queda la nota.
+ * Medusa despachó el pedido: Lula guarda la guía en `shippingQuoteJson.guia` y
+ * `dispatchedAt` (si una persona ya lo había marcado a mano, se respeta esa hora), y le
+ * avisa al cliente una sola vez. Con guía, lo que no se repite es la guía: el pedido pudo
+ * estar despachado a mano antes. Sin guía solo se marca el despacho y queda la nota.
  */
 async function despachado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
-  if (p.dispatchedAt) return { status: 200 };
   const { guia } = aviso;
+  return guia ? despachadoConGuia(db, p, aviso, guia) : despachadoSinGuia(db, p, aviso);
+}
+
+async function despachadoConGuia(db: DB, p: Pedido, aviso: AvisoPedido, guia: Guia): Promise<{ status: 200 }> {
   const envio = leerObjeto(p.shippingQuoteJson);
-  // Update condicionado sobre dispatchedAt: un aviso repetido no gana y no vuelve a escribir.
+  if (envio.guia) return { status: 200 };
+  const ahora = Math.floor(Date.now() / 1000);
+  // Update condicionado sobre la guía: de dos avisos a la vez, o uno repetido, solo uno gana.
+  // Un JSON dañado cuenta como sin guía (json_extract fallaría sobre él).
   const ganados = await db
     .update(orders)
     .set({
-      dispatchedAt: new Date(),
-      ...(guia ? { shippingQuoteJson: JSON.stringify({ ...envio, guia }) } : {}),
+      dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${ahora})`,
+      shippingQuoteJson: JSON.stringify({ ...envio, guia }),
     })
-    .where(and(eq(orders.id, p.id), isNull(orders.dispatchedAt)))
+    .where(
+      and(
+        eq(orders.id, p.id),
+        sql`(case when json_valid(${orders.shippingQuoteJson}) then json_extract(${orders.shippingQuoteJson}, '$.guia') end) is null`,
+      ),
+    )
     .returning({ id: orders.id });
   if (ganados.length === 0) return { status: 200 };
 
   try {
-    if (!guia) {
-      await nota(
-        db,
-        p,
-        `Medusa marcó el pedido #${aviso.displayId} como despachado sin número de guía: al cliente no se le avisó.`,
-      );
-      return { status: 200 };
-    }
     const con = guia.transportadora?.trim() ? ` (${guia.transportadora.trim()})` : "";
     await avisarAlCliente(db, p, {
       texto: () => textoDespachado(aviso.displayId, guia),
@@ -159,6 +164,27 @@ async function despachado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ stat
     });
   } catch (e) {
     console.error("[tienda-pedido] no se pudo avisar del despacho", p.id, e);
+  }
+  return { status: 200 };
+}
+
+/** Sin guía no hay qué decirle al cliente: si el pedido ya estaba despachado, no se toca. */
+async function despachadoSinGuia(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
+  if (p.dispatchedAt) return { status: 200 };
+  const ganados = await db
+    .update(orders)
+    .set({ dispatchedAt: new Date() })
+    .where(and(eq(orders.id, p.id), isNull(orders.dispatchedAt)))
+    .returning({ id: orders.id });
+  if (ganados.length === 0) return { status: 200 };
+  try {
+    await nota(
+      db,
+      p,
+      `Medusa marcó el pedido #${aviso.displayId} como despachado sin número de guía: al cliente no se le avisó.`,
+    );
+  } catch (e) {
+    console.error("[tienda-pedido] no se pudo dejar la nota del despacho", p.id, e);
   }
   return { status: 200 };
 }

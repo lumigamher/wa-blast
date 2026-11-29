@@ -327,6 +327,65 @@ describe("atenderAvisoPedido: cancelado y despachado", () => {
     expect(await notas(db)).toEqual(["No se pudo avisar del despacho por WhatsApp. Guía: 240012345678 (Interrapidísimo)"]);
   });
 
+  it("despachado a mano en Lula y luego Medusa con guía: guarda la guía y avisa una vez", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    const aMano = new Date(AHORA.getTime() - HORA);
+    await db.update(orders).set({ dispatchedAt: aMano }).where(eq(orders.id, "p1"));
+
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+
+    const p = await pedido(db);
+    expect(p.dispatchedAt?.getTime()).toBe(aMano.getTime());
+    expect(JSON.parse(p.shippingQuoteJson ?? "{}").guia).toEqual(GUIA);
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendText).mock.calls[0][1]).toMatchObject({ body: textoDespachado(1234, GUIA) });
+    expect(await db.select().from(messages).where(eq(messages.direction, "out"))).toHaveLength(1);
+  });
+
+  it("dos despachados a la vez avisan una sola vez", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await Promise.all([atenderAvisoPedido(db, DESPACHADO), atenderAvisoPedido(db, DESPACHADO)]);
+    expect(r).toEqual([{ status: 200 }, { status: 200 }]);
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(messages).where(eq(messages.direction, "out"))).toHaveLength(1);
+  });
+
+  it("sin guía sobre un pedido ya despachado no hace nada, y la guía que llega después sí se guarda y avisa", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    const aMano = new Date(AHORA.getTime() - HORA);
+    await db.update(orders).set({ dispatchedAt: aMano }).where(eq(orders.id, "p1"));
+
+    expect(await atenderAvisoPedido(db, { ...DESPACHADO, guia: undefined })).toEqual({ status: 200 });
+    expect((await pedido(db)).dispatchedAt?.getTime()).toBe(aMano.getTime());
+    expect(await notas(db)).toEqual([]);
+    expect(sendText).not.toHaveBeenCalled();
+
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(JSON.parse((await pedido(db)).shippingQuoteJson ?? "{}").guia).toEqual(GUIA);
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("despachado sin guía y luego con guía: la guía se guarda y avisa una vez", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    await atenderAvisoPedido(db, { ...DESPACHADO, guia: undefined });
+    const primera = (await pedido(db)).dispatchedAt?.getTime();
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    const p = await pedido(db);
+    expect(p.dispatchedAt?.getTime()).toBe(primera);
+    expect(JSON.parse(p.shippingQuoteJson ?? "{}").guia).toEqual(GUIA);
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("shippingQuoteJson dañado no impide guardar la guía", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    await db.update(orders).set({ shippingQuoteJson: "{roto" }).where(eq(orders.id, "p1"));
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(JSON.parse((await pedido(db)).shippingQuoteJson ?? "{}")).toEqual({ guia: GUIA });
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
   it("despachado sin guía marca el despacho, deja nota y no escribe al cliente", async () => {
     const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
     expect(await atenderAvisoPedido(db, { ...DESPACHADO, guia: undefined })).toEqual({ status: 200 });
