@@ -60,4 +60,53 @@ describe("tool registry", () => {
     });
     expect(await resolveTools(db, "o2")).toHaveLength(0);
   });
+
+  it("con cobrar_en_tienda quita las herramientas del flujo de pedidos viejo", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    const viejas = [
+      "crear_pedido",
+      "calcular_total",
+      "generar_link_pago",
+      "cotizar_envio",
+      "guardar_direccion_envio",
+      "medios_de_pago",
+      "registrar_pago",
+      "enviar_qr_pago",
+    ];
+    const tienda = ["cobrar_en_tienda", "opciones_envio_tienda", "buscar_producto", "escalar_a_humano"];
+    await db.insert(agentTools).values(
+      [...viejas, ...tienda].map((key) => ({
+        id: randomUUID(),
+        orgId: "o1",
+        type: "builtin" as const,
+        key,
+        enabled: true,
+        configJson: "{}",
+        createdAt: new Date(),
+      })),
+    );
+
+    const names = (await resolveTools(db, "o1")).map((t) => t.name).sort();
+    expect(names).toEqual([...tienda].sort());
+  });
+
+  it("sin cobrar_en_tienda deja el flujo de pedidos viejo", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await db.insert(agentTools).values(
+      ["crear_pedido", "generar_link_pago"].map((key) => ({
+        id: randomUUID(),
+        orgId: "o1",
+        type: "builtin" as const,
+        key,
+        enabled: true,
+        configJson: "{}",
+        createdAt: new Date(),
+      })),
+    );
+    const names = (await resolveTools(db, "o1")).map((t) => t.name).sort();
+    expect(names).toEqual(["crear_pedido", "generar_link_pago"]);
+  });
 });
+

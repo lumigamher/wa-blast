@@ -45,6 +45,21 @@ export const BUILTIN_TOOLS: Record<string, AgentTool> = {
   recopilar_datos: recopilarDatos,
 };
 
+/**
+ * Con cobro en la tienda, estas herramientas del flujo de pedidos viejo cobrarían por otro
+ * camino (otro total, otro link, otra cuenta): se quitan aunque estén encendidas.
+ */
+export const DESPLAZADAS_POR_TIENDA = [
+  "crear_pedido",
+  "calcular_total",
+  "generar_link_pago",
+  "cotizar_envio",
+  "guardar_direccion_envio",
+  "medios_de_pago",
+  "registrar_pago",
+  "enviar_qr_pago",
+] as const;
+
 export async function resolveTools(db: DB, orgId: string): Promise<AgentTool[]> {
   const rows = await db
     .select()
@@ -64,6 +79,10 @@ export async function resolveTools(db: DB, orgId: string): Promise<AgentTool[]> 
         // conector mal configurado o JSON inválido: lo omite
       }
     }
+  }
+  if (tools.some((t) => t.name === cobrarEnTienda.name)) {
+    const fuera = new Set<string>(DESPLAZADAS_POR_TIENDA);
+    return tools.filter((t) => !fuera.has(t.name));
   }
   return tools;
 }
