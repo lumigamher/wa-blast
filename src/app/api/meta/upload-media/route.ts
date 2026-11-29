@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db/client";
 import { requireOrg } from "@/lib/auth/session";
+import { userSafeMessage } from "@/lib/auth/safe-error";
 import { getOrgSettings } from "@/lib/org/settings";
 import { MEDIA_LIMITS, MetaApiError, credsFromSettings, uploadMedia } from "@/lib/meta/graph";
 import type { MediaFormat } from "@/lib/meta/types";
@@ -68,7 +69,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: e.message, code: e.code }, { status: 400 });
     }
     return NextResponse.json(
-      { ok: false, error: e instanceof Error ? e.message : String(e) },
+      { ok: false, error: userSafeMessage(e, "No se pudo subir el archivo. Intenta de nuevo.", "api/meta/upload-media") },
       { status: 500 },
     );
   }

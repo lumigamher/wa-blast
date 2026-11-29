@@ -3,6 +3,7 @@ import { getOrCreateConversationByIdentity, type Identity } from "@/lib/inbox/id
 import type { DB } from "@/lib/db/client";
 import { calls, campaignRecipients, campaigns, contacts, messageEvents } from "@/lib/db/schema";
 import { matchOptOut } from "@/lib/optout/match";
+import { recordOptout } from "@/lib/optout/registry";
 import { parseInboundMessage, type ParsedInbound } from "@/lib/inbox/parse-inbound";
 import { leerPedido, resumenPedido } from "@/lib/inbox/order";
 import { nombresDelCatalogo } from "@/lib/meta/catalog";
@@ -13,6 +14,20 @@ import { getOrgSettings } from "@/lib/org/settings";
 import { markCallPermission, recordCallEvent, setCallAnswer } from "@/lib/calls/store";
 import { shouldAdvanceStatus } from "@/lib/meta/status-rank";
 import { maybeDispatchAgentTurn } from "@/lib/agent/dispatch";
+
+/** Ventana en la que un status huérfano todavía puede ser una carrera con el guardado del envío. */
+const STATUS_RETRY_WINDOW_MS = 10 * 60 * 1000;
+
+export class StatusNotFoundYet extends Error {
+  constructor(wamid: string) {
+    super(`status de ${wamid} sin mensaje todavía`);
+    this.name = "StatusNotFoundYet";
+  }
+}
+
+async function releaseStatusGate(db: DB, wamid: string, event: string) {
+  await db.delete(messageEvents).where(and(eq(messageEvents.wamid, wamid), eq(messageEvents.event, event)));
+}
 
 export async function handleStatusEvent(
   db: DB,
@@ -35,10 +50,23 @@ export async function handleStatusEvent(
 
   try {
     // Update inbox message status
-    await updateMessageStatusByWamid(db, orgId, status.id, status.status, status.errors?.[0]?.message);
+    // `false` = no existe el mensaje (el status llegó antes de que se guardara la fila).
+    // `undefined` (versión anterior de la función) se trata como procesado.
+    const updated = (await updateMessageStatusByWamid(db, orgId, status.id, status.status, status.errors?.[0]?.message)) as
+      | boolean
+      | undefined;
 
     const [rec] = await db.select().from(campaignRecipients).where(eq(campaignRecipients.wamid, status.id));
-    if (!rec) return;
+    if (!rec) {
+      if (updated === false) {
+        // Sin mensaje en el inbox ni destinatario de campaña: se libera el gate para que
+        // el reintento de Meta lo procese. Si es reciente (carrera con el guardado del
+        // envío) se responde error para provocar ese reintento; si es viejo, no vale la pena.
+        await releaseStatusGate(db, status.id, status.status);
+        if (Date.now() - ts.getTime() < STATUS_RETRY_WINDOW_MS) throw new StatusNotFoundYet(status.id);
+      }
+      return;
+    }
 
     // Verify the campaign belongs to this org
     const [camp] = await db.select().from(campaigns).where(eq(campaigns.id, rec.campaignId));
@@ -114,6 +142,8 @@ export async function handleInboundMessage(
         identity.bsuid ? eq(contacts.bsuid, identity.bsuid) : undefined,
       );
       if (match) await db.update(contacts).set({ optOutAt: ts }).where(and(eq(contacts.orgId, orgId), match));
+      // El registro sobrevive aunque el contacto se borre o no exista todavía.
+      await recordOptout(db, orgId, { phone: identity.phone, bsuid: identity.bsuid }, ts);
     }
 
     const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000);
@@ -161,22 +191,21 @@ export async function handleInboundMessage(
       console.error("[agent] dispatch fallo", e);
     }
 
-    // Proactively cache inbound media (best-effort, doesn't break webhook if it fails)
+    // Cachea el media entrante sin bloquear el webhook (la ruta /api/inbox/media también
+    // lo descarga perezosamente si esto falla). Best-effort: nunca rompe ni retrasa la respuesta.
     if (parsed.mediaId) {
-      try {
+      const mediaId = parsed.mediaId;
+      void (async () => {
         const settings = await getOrgSettings(db, orgId);
-        if (settings.metaAccessToken) {
-          await ensureInboundMedia(db, {
-            orgId,
-            metaMediaId: parsed.mediaId,
-            accessToken: settings.metaAccessToken,
-            directUrl: parsed.mediaUrl,
-            mime: parsed.mediaMime,
-          });
-        }
-      } catch {
-        // Best-effort: log silently and continue
-      }
+        if (!settings.metaAccessToken) return;
+        await ensureInboundMedia(db, {
+          orgId,
+          metaMediaId: mediaId,
+          accessToken: settings.metaAccessToken,
+          directUrl: parsed.mediaUrl,
+          mime: parsed.mediaMime,
+        });
+      })().catch(() => {});
     }
   } catch (e) {
     // Si el procesamiento falla, se libera el gate para que la reentrega de Meta (500) reintente.

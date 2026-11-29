@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
-import { webhookDrops } from "@/lib/db/schema";
-import { countRecentDrops, pruneOldDrops, recordWebhookDrop } from "./webhook-drops";
+import { messageEvents, webhookDrops } from "@/lib/db/schema";
+import { countRecentDrops, pruneOldDrops, pruneOldMessageEvents, recordUnauthenticatedDrop, recordWebhookDrop } from "./webhook-drops";
 
 describe("webhook drops", () => {
   it("registra el payload rechazado con su motivo", async () => {
@@ -42,5 +42,43 @@ describe("webhook drops", () => {
     const rows = await db.select().from(webhookDrops);
     expect(rows).toHaveLength(1);
     expect(rows[0].reason).toBe("b");
+  });
+});
+
+describe("descartes sin firma y purgas", () => {
+  it("recordUnauthenticatedDrop no guarda payload y dedupa el mismo motivo", async () => {
+    const { db } = makeTestDb();
+    await recordUnauthenticatedDrop(db, "número sin organización: 999");
+    await recordUnauthenticatedDrop(db, "número sin organización: 999");
+    const rows = await db.select().from(webhookDrops);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].rawBody).toBe("");
+  });
+
+  it("recordUnauthenticatedDrop respeta el tope por hora", async () => {
+    const { db } = makeTestDb();
+    for (let i = 0; i < 205; i++) await recordUnauthenticatedDrop(db, `motivo ${i}`);
+    expect((await db.select().from(webhookDrops)).length).toBe(200);
+  });
+
+  it("pruneOldDrops borra solo lo anterior a N días", async () => {
+    const { db } = makeTestDb();
+    const old = new Date(Date.now() - 8 * 86400_000);
+    await db.insert(webhookDrops).values([
+      { id: "a", reason: "r", rawBody: "", createdAt: old },
+      { id: "b", reason: "r", rawBody: "", createdAt: new Date() },
+    ]);
+    expect(await pruneOldDrops(db, 7)).toBe(1);
+    expect((await db.select().from(webhookDrops)).map((r) => r.id)).toEqual(["b"]);
+  });
+
+  it("pruneOldMessageEvents borra eventos de más de 60 días y conserva los recientes", async () => {
+    const { db } = makeTestDb();
+    await db.insert(messageEvents).values([
+      { wamid: "w1", event: "sent", timestamp: new Date(Date.now() - 61 * 86400_000) },
+      { wamid: "w2", event: "sent", timestamp: new Date(Date.now() - 2 * 86400_000) },
+    ]);
+    expect(await pruneOldMessageEvents(db, 60)).toBe(1);
+    expect((await db.select().from(messageEvents)).map((r) => r.wamid)).toEqual(["w2"]);
   });
 });

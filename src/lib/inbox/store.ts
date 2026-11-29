@@ -106,6 +106,9 @@ export async function recordInboundMessage(
           lastMessageAt: input.ts,
           lastIncomingAt: input.ts,
           unreadCount: sql`${conversations.unreadCount} + 1`,
+          // Un chat resuelto vuelve a Abiertas cuando el cliente escribe; una
+          // reacción suelta no cuenta como conversación nueva.
+          ...(input.parsed.type === "reaction" ? {} : { status: "open" as const }),
         })
         .where(eq(conversations.id, conv.id))
         .run();
@@ -190,18 +193,21 @@ export async function updateMessageStatusByWamid(
   wamid: string,
   status: "sent" | "delivered" | "read" | "failed",
   errorMessage?: string,
-): Promise<void> {
+): Promise<boolean> {
   const [cur] = await db
     .select({ id: messages.id, status: messages.status })
     .from(messages)
     .where(and(eq(messages.orgId, orgId), eq(messages.wamid, wamid)));
-  if (!cur) return;
+  // false = la fila aún no existe (el status llegó antes que el mensaje): el
+  // llamador debe liberar el gate de idempotencia para poder reintentar.
+  if (!cur) return false;
   // No retroceder: los webhooks de Meta llegan desordenados.
-  if (!shouldAdvanceStatus(cur.status, status)) return;
+  if (!shouldAdvanceStatus(cur.status, status)) return true;
   await db
     .update(messages)
     .set({ status, errorMessage: errorMessage ?? null })
     .where(eq(messages.id, cur.id));
+  return true;
 }
 
 export async function setConversationStatus(
@@ -243,6 +249,8 @@ export type ConversationListItem = {
   contactName: string | null;
   preview: string | null;
   previewDirection: "in" | "out" | null;
+  /** Tipo del último mensaje (image, audio, ...): para el texto de respaldo del preview. */
+  previewType: string | null;
   lastMessageAt: Date;
   lastIncomingAt: Date | null;
   unreadCount: number;
@@ -316,8 +324,18 @@ export async function listConversations(
       like(sql`lower(${conversations.phone})`, qLower),
       like(sql`lower(${conversations.username})`, qLower),
     );
-    if (orCondition) {
-      conditions.push(orCondition);
+    // Teléfono: compara solo dígitos para que "300 123" encuentre +57300123…
+    const digitos = (opts.q ?? "").replace(/\D/g, "");
+    const porTelefono =
+      digitos.length >= 3 && /^[\d\s+\-().]+$/.test(opts.q ?? "")
+        ? like(
+            sql`replace(replace(replace(replace(replace(${conversations.phone}, '+', ''), ' ', ''), '-', ''), '(', ''), ')', '')`,
+            `%${digitos}%`,
+          )
+        : undefined;
+    const todas = porTelefono ? or(orCondition, porTelefono) : orCondition;
+    if (todas) {
+      conditions.push(todas);
     }
   }
 
@@ -350,6 +368,9 @@ export async function listConversations(
       previewDirection: sql<
         "in" | "out" | null
       >`(SELECT ${messages.direction} FROM ${messages} WHERE ${messages.conversationId} = ${conversations.id} ORDER BY ${messages.createdAt} DESC LIMIT 1)`,
+      previewType: sql<
+        string | null
+      >`(SELECT ${messages.type} FROM ${messages} WHERE ${messages.conversationId} = ${conversations.id} ORDER BY ${messages.createdAt} DESC LIMIT 1)`,
     })
     .from(conversations)
     .leftJoin(contacts, eq(conversations.contactId, contacts.id))

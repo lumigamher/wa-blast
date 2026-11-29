@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, useTransition, useRef } from "react";
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { SearchIcon, Check, Bot, User } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -22,7 +23,7 @@ import { AgentBadge } from "@/app/(app)/inbox/_components/agent-badge";
 import { LabelChips } from "@/app/(app)/inbox/_components/label-chips";
 
 import { formatRelativeTime } from "@/lib/format/relative-time";
-import { stripWhatsAppFormat } from "@/lib/format/whatsapp-render";
+import { previewTexto } from "@/lib/inbox/preview";
 import { mezclarPrimeraPagina } from "@/lib/inbox/paginacion";
 
 interface VirtualizedConversationListProps {
@@ -108,7 +109,7 @@ function VirtualizedConversationList({
                         conv.unreadCount > 0 ? "font-semibold" : "font-medium"
                       }`}
                     >
-                      {displayIdentity({ name: conv.contactName, username: conv.username, phone: conv.phone, bsuid: conv.bsuid })}
+                      {displayIdentity({ name: conv.contactName, username: conv.username, phone: conv.phone, bsuid: conv.bsuid }, { formatPhone: true })}
                     </div>
                     {data.agentEnabled && (
                       <AgentBadge
@@ -134,10 +135,10 @@ function VirtualizedConversationList({
                           : "text-muted-foreground"
                       }`}
                     >
-                      {conv.previewDirection === "out" && conv.preview && (
+                      {conv.previewDirection === "out" && (conv.preview || conv.previewType) && (
                         <span className="text-muted-foreground">Tú: </span>
                       )}
-                      {stripWhatsAppFormat(conv.preview) || "(sin mensaje)"}
+                      {previewTexto(conv.preview, conv.previewType)}
                     </div>
                     {conv.status === "resolved" && (
                       <div className="shrink-0" title="Resuelta">
@@ -179,6 +180,8 @@ export function ConversationListPane() {
   const [data, setData] = useState<Awaited<ReturnType<typeof getInboxData>> | null>(null);
   const [isPending, startTransition] = useTransition();
   const [isInitial, setIsInitial] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reintento, setReintento] = useState(0);
   const [cargandoMas, setCargandoMas] = useState(false);
   // Ya se bajó más de la primera página: el refresco mezcla en vez de reemplazar.
   const paginasExtra = useRef(false);
@@ -218,19 +221,25 @@ export function ConversationListPane() {
 
   // Load data on mount and when filters change
   useEffect(() => {
+    setLoadError(false);
     startTransition(async () => {
-      const newData = await getInboxData({
-        q,
-        unreadOnly,
-        status,
-        agent,
-        label,
-      });
-      paginasExtra.current = false;
-      setData(newData);
-      setIsInitial(false);
+      try {
+        const newData = await getInboxData({
+          q,
+          unreadOnly,
+          status,
+          agent,
+          label,
+        });
+        paginasExtra.current = false;
+        setData(newData);
+      } catch {
+        setLoadError(true);
+      } finally {
+        setIsInitial(false);
+      }
     });
-  }, [q, unreadOnly, status, agent, label]);
+  }, [q, unreadOnly, status, agent, label, reintento]);
 
   const cursor = data?.nextCursor ?? null;
   const cargarMas = useCallback(() => {
@@ -257,35 +266,56 @@ export function ConversationListPane() {
       });
   }, [cursor, q, unreadOnly, status, agent, label]);
 
+  // Refresco silencioso de la primera página (los errores se ignoran: queda lo que había).
+  const refrescar = useCallback(() => {
+    startTransition(async () => {
+      try {
+        const newData = await getInboxData({ q, unreadOnly, status, agent, label });
+        // Solo se vuelve a pedir la primera página; lo bajado con "cargar
+        // más" se conserva debajo, junto con su cursor.
+        setData((prev) =>
+          prev && paginasExtra.current
+            ? {
+                ...newData,
+                conversations: mezclarPrimeraPagina(prev.conversations, newData.conversations),
+                nextCursor: prev.nextCursor,
+              }
+            : newData,
+        );
+        setLoadError(false);
+      } catch {
+        /* se reintenta en el siguiente ciclo */
+      }
+    });
+  }, [q, unreadOnly, status, agent, label]);
+
   // Polling effect: refresh list every 15 seconds when document is visible and online
   useEffect(() => {
     const interval = setInterval(() => {
-      if (!document.hidden && navigator.onLine && !isPending && !isInitial) {
-        startTransition(async () => {
-          const newData = await getInboxData({
-            q,
-            unreadOnly,
-            status,
-            agent,
-            label,
-          });
-          // Solo se vuelve a pedir la primera página; lo bajado con "cargar
-          // más" se conserva debajo, junto con su cursor.
-          setData((prev) =>
-            prev && paginasExtra.current
-              ? {
-                  ...newData,
-                  conversations: mezclarPrimeraPagina(prev.conversations, newData.conversations),
-                  nextCursor: prev.nextCursor,
-                }
-              : newData,
-          );
-        });
-      }
+      if (!document.hidden && navigator.onLine && !isPending && !isInitial) refrescar();
     }, 15000);
-
     return () => clearInterval(interval);
-  }, [q, unreadOnly, status, agent, label, isPending, isInitial]);
+  }, [refrescar, isPending, isInitial]);
+
+  // El hilo avisa tras marcar leído para que el contador baje enseguida.
+  useEffect(() => {
+    const onRefresh = () => {
+      if (!isInitial) refrescar();
+    };
+    window.addEventListener("lula:inbox-refresh", onRefresh);
+    return () => window.removeEventListener("lula:inbox-refresh", onRefresh);
+  }, [refrescar, isInitial]);
+
+  if (loadError) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center" role="alert">
+        <p className="text-sm text-muted-foreground">No pudimos cargar tus conversaciones.</p>
+        <Button size="sm" variant="outline" onClick={() => setReintento((n) => n + 1)}>
+          Reintentar
+        </Button>
+      </div>
+    );
+  }
 
   if (!data) {
     return (
@@ -345,6 +375,18 @@ export function ConversationListPane() {
     router.replace(`/inbox${params.toString() ? `?${params.toString()}` : ""}`, { scroll: false });
   };
 
+  const hayFiltros = activeFilterCount > 0;
+  const estado = status ?? "open";
+  const textoVacio = q
+    ? `Sin resultados para “${q}”${estado === "open" ? " en Abiertas" : ""}.`
+    : hayFiltros
+      ? "Ninguna conversación coincide con los filtros."
+      : estado === "resolved"
+        ? "Aún no tienes conversaciones resueltas."
+        : estado === "open"
+          ? "No tienes conversaciones abiertas."
+          : "Tu inbox está vacío.";
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
       {/* Search */}
@@ -365,6 +407,7 @@ export function ConversationListPane() {
           name="q"
           defaultValue={q ?? ""}
           placeholder="Buscar…"
+          aria-label="Buscar conversaciones"
           className="pl-8"
         />
       </form>
@@ -384,6 +427,8 @@ export function ConversationListPane() {
             return (
               <button
                 key={value}
+                type="button"
+                aria-pressed={active}
                 onClick={() => setStatusFilter(value)}
                 className={`flex-1 rounded-md py-1.5 text-xs transition-colors ${
                   active
@@ -411,6 +456,8 @@ export function ConversationListPane() {
                 {["all", "ia", "humano"].map((value) => (
                   <button
                     key={value}
+                    type="button"
+                    aria-pressed={draftAgent === value}
                     onClick={() => setDraftAgent(value)}
                     className={`text-xs py-2 px-3 rounded border transition-colors flex items-center justify-center gap-1 ${
                       draftAgent === value
@@ -435,6 +482,8 @@ export function ConversationListPane() {
           <div className="space-y-2">
             <label className="text-sm font-medium">Lectura</label>
             <button
+              type="button"
+              aria-pressed={draftUnreadOnly}
               onClick={() => setDraftUnreadOnly(!draftUnreadOnly)}
               className={`w-full text-xs py-2 px-3 rounded border transition-colors ${
                 draftUnreadOnly
@@ -476,9 +525,19 @@ export function ConversationListPane() {
       {data.conversations.length === 0 ? (
         <div className="flex-1 overflow-y-auto min-h-0">
           <Card className="p-3">
-            <p className="text-xs text-muted-foreground text-center">
-              {q ? "No hay conversaciones" : "Tu inbox está vacío"}
-            </p>
+            <p className="text-xs text-muted-foreground text-center">{textoVacio}</p>
+            {q && (status ?? "open") === "open" && (
+              <div className="mt-2 flex justify-center">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => setStatusFilter("all")}
+                >
+                  Buscar en todas
+                </Button>
+              </div>
+            )}
           </Card>
         </div>
       ) : (

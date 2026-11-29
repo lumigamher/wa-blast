@@ -206,3 +206,53 @@ describe("carrera por wamid (índice único parcial)", () => {
     expect(rows).toHaveLength(2);
   });
 });
+
+describe("inbox store: reapertura, preview, teléfono y status", () => {
+  it("un entrante reabre una conversación resuelta, pero una reacción no", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o9", name: "O", slug: "o9", createdAt: new Date() });
+    const base = { orgId: "o9", identity: { phone: "+573009998877" }, ts: new Date() };
+    const r1 = await recordInboundMessage(db, {
+      ...base,
+      wamid: "w1",
+      parsed: { type: "text", body: "hola", mediaId: null, payloadJson: null, replyToWamid: null },
+    });
+    await db.update(conversations).set({ status: "resolved" }).where(eq(conversations.id, r1.conversationId));
+    await recordInboundMessage(db, {
+      ...base,
+      wamid: "w2",
+      parsed: { type: "reaction", body: "👍", mediaId: null, payloadJson: null, replyToWamid: null },
+    });
+    const [a] = await db.select().from(conversations).where(eq(conversations.id, r1.conversationId));
+    expect(a.status).toBe("resolved");
+    await recordInboundMessage(db, {
+      ...base,
+      wamid: "w3",
+      parsed: { type: "text", body: "sigo aquí", mediaId: null, payloadJson: null, replyToWamid: null },
+    });
+    const [b] = await db.select().from(conversations).where(eq(conversations.id, r1.conversationId));
+    expect(b.status).toBe("open");
+  });
+
+  it("previewType trae el tipo del último mensaje y la búsqueda normaliza dígitos", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o8", name: "O", slug: "o8", createdAt: new Date() });
+    await recordInboundMessage(db, {
+      orgId: "o8",
+      identity: { phone: "+573001234567" },
+      ts: new Date(),
+      wamid: "x1",
+      parsed: { type: "image", body: null, mediaId: "m1", payloadJson: null, replyToWamid: null },
+    });
+    const todas = await listConversations(db, "o8", {});
+    expect(todas[0].previewType).toBe("image");
+    expect((await listConversations(db, "o8", { q: "300 123" })).length).toBe(1);
+    expect((await listConversations(db, "o8", { q: "+57 300-123" })).length).toBe(1);
+    expect((await listConversations(db, "o8", { q: "999 000" })).length).toBe(0);
+  });
+
+  it("updateMessageStatusByWamid devuelve false si la fila no existe", async () => {
+    const { db } = makeTestDb();
+    expect(await updateMessageStatusByWamid(db, "o1", "no-existe", "sent")).toBe(false);
+  });
+});

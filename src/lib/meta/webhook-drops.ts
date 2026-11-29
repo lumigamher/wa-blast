@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, lt, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
-import { webhookDrops } from "@/lib/db/schema";
+import { messageEvents, webhookDrops } from "@/lib/db/schema";
 
 /** Tope del payload guardado: suficiente para diagnosticar, sin inflar la base. */
 const MAX_BODY = 10_000;
@@ -40,7 +40,36 @@ export async function countRecentDrops(db: DB, hours: number): Promise<number> {
 }
 
 /** Retención corta: los payloads crudos llevan teléfonos y nombres. */
-export async function pruneOldDrops(db: DB, days: number): Promise<void> {
+export async function pruneOldDrops(db: DB, days: number): Promise<number> {
   const corte = new Date(Date.now() - days * 24 * 3600 * 1000);
-  await db.delete(webhookDrops).where(lt(webhookDrops.createdAt, corte));
+  const rows = await db.delete(webhookDrops).where(lt(webhookDrops.createdAt, corte)).returning({ id: webhookDrops.id });
+  return rows.length;
+}
+
+/**
+ * Descarte de un webhook SIN firma verificada (no hay org confiable): sin payload, con el
+ * motivo dedupado (10 min) y un tope global por hora, para que nadie pueda llenar la tabla.
+ */
+export async function recordUnauthenticatedDrop(db: DB, reason: string): Promise<void> {
+  try {
+    const r = reason.slice(0, 200);
+    const desde10 = new Date(Date.now() - 10 * 60 * 1000);
+    const [dup] = await db
+      .select({ id: webhookDrops.id })
+      .from(webhookDrops)
+      .where(and(eq(webhookDrops.reason, r), gte(webhookDrops.createdAt, desde10)))
+      .limit(1);
+    if (dup) return;
+    if ((await countRecentDrops(db, 1)) >= 200) return;
+    await db.insert(webhookDrops).values({ id: randomUUID(), reason: r, rawBody: "", createdAt: new Date() });
+  } catch {
+    // Nunca lanza (ver recordWebhookDrop).
+  }
+}
+
+/** El gate de dedupe solo necesita días: se purga lo más viejo. Devuelve cuántas filas borró. */
+export async function pruneOldMessageEvents(db: DB, days: number): Promise<number> {
+  const corte = new Date(Date.now() - days * 24 * 3600 * 1000);
+  const rows = await db.delete(messageEvents).where(lt(messageEvents.timestamp, corte)).returning({ id: messageEvents.id });
+  return rows.length;
 }

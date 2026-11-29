@@ -29,4 +29,8 @@ describe("displayIdentity", () => {
   it("ignora cadenas en blanco", () => {
     expect(displayIdentity({ name: "   ", username: "juanda" })).toBe("@juanda");
   });
+
+  it("con formatPhone muestra el teléfono legible", () => {
+    expect(displayIdentity({ phone: "+573001112233" }, { formatPhone: true })).toBe("+57 300 111 2233");
+  });
 });

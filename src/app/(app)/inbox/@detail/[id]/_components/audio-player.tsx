@@ -16,6 +16,9 @@ function computePeaks(buf: AudioBuffer, n = 48): number[] {
   return peaks.map((p) => p / max);
 }
 
+// Barras estáticas mientras no se decodifica el audio (forma fija, sin descargar nada).
+const PEAKS_ESTATICOS = Array.from({ length: 48 }, (_, i) => 0.25 + 0.5 * Math.abs(Math.sin(i * 0.9) * Math.cos(i * 0.37)));
+
 export function AudioPlayer({ src }: { src: string }) {
   const ref = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -23,8 +26,26 @@ export function AudioPlayer({ src }: { src: string }) {
   const [dur, setDur] = useState(0);
   const [peaks, setPeaks] = useState<number[] | null>(null);
   const [decodeFailed, setDecodeFailed] = useState(false);
+  // Solo se descarga y decodifica cuando la nota entra en pantalla o al primer play.
+  const [quiereDecodificar, setQuiereDecodificar] = useState(() => typeof IntersectionObserver === "undefined");
+  const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const el = rootRef.current;
+    if (!el || quiereDecodificar) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        setQuiereDecodificar(true);
+        io.disconnect();
+      }
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [quiereDecodificar]);
+
+  useEffect(() => {
+    if (!quiereDecodificar) return;
     let aborted = false;
 
     const decode = async () => {
@@ -52,7 +73,7 @@ export function AudioPlayer({ src }: { src: string }) {
     return () => {
       aborted = true;
     };
-  }, [src]);
+  }, [src, quiereDecodificar]);
 
   const toggle = () => {
     const a = ref.current;
@@ -60,6 +81,7 @@ export function AudioPlayer({ src }: { src: string }) {
     if (playing) {
       a.pause();
     } else {
+      setQuiereDecodificar(true);
       void a.play();
     }
   };
@@ -78,7 +100,7 @@ export function AudioPlayer({ src }: { src: string }) {
   const playedRatio = dur ? progress / dur : 0;
 
   return (
-    <div className="flex items-center gap-3 w-full">
+    <div ref={rootRef} className="flex items-center gap-3 w-full">
       <button
         type="button"
         onClick={toggle}
@@ -92,7 +114,7 @@ export function AudioPlayer({ src }: { src: string }) {
         )}
       </button>
 
-      {peaks && !decodeFailed ? (
+      {!decodeFailed ? (
         <button
           type="button"
           onClick={(e) => {
@@ -103,11 +125,11 @@ export function AudioPlayer({ src }: { src: string }) {
           aria-label="Barra de progreso de audio"
           className="flex-1 min-w-0 flex items-center justify-between gap-[2px] h-7 px-2 rounded cursor-pointer group overflow-hidden"
         >
-          {peaks.map((peak, i) => (
+          {(peaks ?? PEAKS_ESTATICOS).map((peak, i) => (
             <div
               key={i}
               className={`flex-1 min-w-0 max-w-[3px] rounded-full transition-colors ${
-                i / peaks.length < playedRatio
+                i / (peaks ?? PEAKS_ESTATICOS).length < playedRatio
                   ? "bg-emerald-600"
                   : "bg-muted-foreground/30 group-hover:bg-muted-foreground/50"
               }`}
@@ -138,7 +160,7 @@ export function AudioPlayer({ src }: { src: string }) {
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onTimeUpdate={(e) => setProgress(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => setDur(e.currentTarget.duration || 0)}
+        onLoadedMetadata={(e) => setDur(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
         onEnded={() => setPlaying(false)}
         className="hidden"
       />

@@ -14,6 +14,7 @@ import { countMissedCalls, listCalls } from "@/lib/calls/store";
 import { db } from "@/lib/db/client";
 import { ContactAvatar } from "@/app/(app)/inbox/_components/contact-avatar";
 import { NuevaLlamada } from "./_nueva-llamada";
+import { CALLS_TZ, callStatusLabel, dayLabel, filterHref, isMissedStatus } from "./_helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -31,23 +32,6 @@ export default async function LlamadasPage({
     countMissedCalls(db, orgId),
   ]);
 
-  function dayLabel(d: Date): string {
-    const now = new Date();
-    const sameDay = (a: Date, b: Date) =>
-      a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate();
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    if (sameDay(d, now)) return "Hoy";
-    if (sameDay(d, yesterday)) return "Ayer";
-    return d.toLocaleDateString("es-CO", {
-      day: "2-digit",
-      month: "long",
-      year: "numeric",
-    });
-  }
-
   const groups: { label: string; items: typeof calls }[] = [];
   for (const call of calls) {
     const label = dayLabel(new Date(call.createdAt));
@@ -57,11 +41,7 @@ export default async function LlamadasPage({
   }
 
   function getStatusIcon(call: (typeof calls)[0]) {
-    const missed =
-      call.status === "missed" ||
-      call.status === "rejected" ||
-      call.status === "failed";
-    if (missed)
+    if (isMissedStatus(call.status))
       return (
         <PhoneMissedIcon className="size-4 text-red-600 dark:text-red-400" />
       );
@@ -72,15 +52,6 @@ export default async function LlamadasPage({
     );
   }
 
-  function getStatusLabel(call: (typeof calls)[0]) {
-    const missed =
-      call.status === "missed" ||
-      call.status === "rejected" ||
-      call.status === "failed";
-    if (missed) return "Perdida";
-    return call.direction === "out" ? "Saliente" : "Contestada";
-  }
-
   function getDurationLabel(durationSec: number | null) {
     if (!durationSec) return "—";
     const minutes = Math.floor(durationSec / 60);
@@ -88,28 +59,14 @@ export default async function LlamadasPage({
     return `${minutes}:${String(seconds).padStart(2, "0")}`;
   }
 
+  const cur = { status, direction, q };
+  const answeredActive = status === "answered" || status === "completed";
   const filters = [
-    { label: "Todas", href: "/llamadas", isActive: !status && !direction },
-    {
-      label: "Perdidas",
-      href: "?status=missed",
-      isActive: status === "missed",
-    },
-    {
-      label: "Contestadas",
-      href: "?status=completed",
-      isActive: status === "completed",
-    },
-    {
-      label: "Entrantes",
-      href: "?direction=in",
-      isActive: direction === "in" && !status,
-    },
-    {
-      label: "Salientes",
-      href: "?direction=out",
-      isActive: direction === "out" && !status,
-    },
+    { label: "Todas", href: filterHref(cur, { status: undefined, direction: undefined }), isActive: !status && !direction },
+    { label: "Perdidas", href: filterHref(cur, { status: "missed" }), isActive: status === "missed" },
+    { label: "Contestadas", href: filterHref(cur, { status: "answered" }), isActive: answeredActive },
+    { label: "Entrantes", href: filterHref(cur, { direction: "in" }), isActive: direction === "in" },
+    { label: "Salientes", href: filterHref(cur, { direction: "out" }), isActive: direction === "out" },
   ];
 
   return (
@@ -140,7 +97,7 @@ export default async function LlamadasPage({
             {filter.label}
             {filter.label === "Perdidas" && missedCount > 0 && (
               <span
-                aria-label={`${missedCount} llamadas perdidas`}
+                aria-label={`${missedCount} llamadas perdidas en los últimos 7 días`}
                 className="ml-1.5 inline-flex items-center justify-center rounded-full bg-red-600 px-1.5 text-[10px] font-semibold text-white"
               >
                 {missedCount}
@@ -151,10 +108,14 @@ export default async function LlamadasPage({
       </div>
 
       {/* Search */}
-      <form className="relative max-w-xs">
+      <form className="relative max-w-xs" role="search">
+        {status && <input type="hidden" name="status" value={status} />}
+        {direction && <input type="hidden" name="direction" value={direction} />}
         <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           name="q"
+          aria-label="Buscar llamadas por nombre o número"
+          type="search"
           defaultValue={q ?? ""}
           placeholder="Buscar…"
           className="pl-8"
@@ -171,7 +132,7 @@ export default async function LlamadasPage({
                   ? "Sin llamadas encontradas"
                   : status === "missed"
                     ? "Sin llamadas perdidas"
-                    : status === "completed"
+                    : answeredActive
                       ? "Sin llamadas contestadas"
                       : direction === "in"
                         ? "Sin llamadas entrantes"
@@ -189,10 +150,9 @@ export default async function LlamadasPage({
                   {group.label}
                 </div>
                 {group.items.map((call) => (
-                  <Link
+                  <div
                     key={call.id}
-                    href={`/inbox/${call.conversationId}`}
-                    className="block p-3 rounded-md hover:bg-muted/50 border border-transparent hover:border-border transition-colors"
+                    className="relative block p-3 rounded-md hover:bg-muted/50 border border-transparent hover:border-border transition-colors"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -202,9 +162,13 @@ export default async function LlamadasPage({
                           size={40}
                         />
                         <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium">
+                          {/* El enlace cubre toda la fila (after:inset-0); el audio queda por encima. */}
+                          <Link
+                            href={`/inbox/${call.conversationId}`}
+                            className="text-sm font-medium after:absolute after:inset-0 after:content-['']"
+                          >
                             {call.contactName || call.phone}
-                          </div>
+                          </Link>
                           <div className="text-xs text-muted-foreground">
                             {call.phone}
                           </div>
@@ -214,7 +178,7 @@ export default async function LlamadasPage({
                       <div className="flex items-center gap-3 flex-shrink-0">
                         <div className="flex items-center gap-1.5 text-xs">
                           {getStatusIcon(call)}
-                          <span>{getStatusLabel(call)}</span>
+                          <span>{callStatusLabel(call)}</span>
                         </div>
                         <div className="text-xs text-muted-foreground">
                           {getDurationLabel(call.durationSec)}
@@ -223,14 +187,18 @@ export default async function LlamadasPage({
                           <audio
                             controls
                             preload="none"
+                            aria-label={`Grabación de la llamada con ${call.contactName || call.phone}`}
                             src={`/media/${call.recordingMediaId}`}
-                            className="h-8 max-w-[180px]"
+                            className="relative z-10 h-8 max-w-[180px]"
                           />
                         )}
-                        <LocalDateTime iso={String(call.createdAt)} />
+                        <LocalDateTime
+                          iso={String(call.createdAt)}
+                          opts={{ dateStyle: "medium", timeStyle: "short", timeZone: CALLS_TZ }}
+                        />
                       </div>
                     </div>
-                  </Link>
+                  </div>
                 ))}
               </div>
             ))}

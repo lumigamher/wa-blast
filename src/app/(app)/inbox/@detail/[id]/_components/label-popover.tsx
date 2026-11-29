@@ -81,11 +81,19 @@ export function LabelPopover({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button variant="outline" size="sm" className="h-9">
-          <TagsIcon className="size-4" />
-          Etiquetas
-        </Button>
+      <SheetTrigger
+        render={
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9 px-2.5 xl:px-3"
+            aria-label="Etiquetas"
+            title="Etiquetas"
+          />
+        }
+      >
+        <TagsIcon className="size-4" />
+        <span className="hidden xl:inline">Etiquetas</span>
       </SheetTrigger>
       <SheetContent className="flex flex-col">
         <SheetHeader>

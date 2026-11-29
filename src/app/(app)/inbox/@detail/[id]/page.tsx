@@ -1,4 +1,5 @@
 import { displayIdentity } from "@/lib/inbox/display-identity";
+import { formatPhoneDisplay } from "@/lib/format/phone-display";
 import { requireModuleAccess } from "@/lib/billing/require-module";
 import { notFound } from "next/navigation";
 import { requireOrg } from "@/lib/auth/session";
@@ -83,17 +84,23 @@ export default async function InboxThreadPage({
   // Notes are now fetched in getThread, but we keep this for the contact panel
   const contactPanelNotes = await listNotes(db, orgId, conversationId);
 
+  // Último entrante: cuando cambia, el chat abierto se vuelve a marcar leído.
+  const lastInboundId =
+    [...thread.messages].reverse().find((m) => m.direction === "in")?.wamid ??
+    [...thread.messages].reverse().find((m) => m.direction === "in")?.id ??
+    null;
+
   const windowOpen = isWindowOpen(thread.conversation.lastIncomingAt);
 
   // Determine if agent is typing
   const agentTyping = !!(thread.conversation.agentTypingUntil && new Date(thread.conversation.agentTypingUntil) > new Date());
 
   return (
-    <div className="relative flex flex-1 min-h-0 flex-col border rounded-lg bg-card overflow-hidden m-3">
+    <div className="relative flex min-w-0 flex-1 min-h-0 flex-col border rounded-lg bg-card overflow-hidden m-3">
       {/* Header */}
-      <div className="px-4 py-3 border-b bg-card space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+      <div className="min-w-0 px-4 py-3 border-b bg-card space-y-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-2">
+          <div className="flex min-w-0 flex-1 basis-48 items-center gap-2.5">
             <ContactAvatar
               seed={thread.conversation.phone ?? thread.conversation.bsuid}
               name={thread.contact?.name}
@@ -118,7 +125,7 @@ export default async function InboxThreadPage({
               </div>
               <div className="text-xs text-muted-foreground truncate">
                 WhatsApp ·{" "}
-                {thread.conversation.phone ??
+                {formatPhoneDisplay(thread.conversation.phone) ||
                   displayIdentity({
                     username: thread.conversation.username,
                     bsuid: thread.conversation.bsuid,
@@ -131,7 +138,7 @@ export default async function InboxThreadPage({
               )}
             </div>
           </div>
-          <div className="hidden md:flex items-center gap-2 ml-2 flex-shrink-0">
+          <div className="hidden md:flex flex-wrap items-center justify-end gap-2 ml-auto min-w-0 max-w-full">
             <ConversationSearch />
             {thread.contact?.id && (
               <CallButton
@@ -187,7 +194,7 @@ export default async function InboxThreadPage({
               notes={contactPanelNotes}
             />
           </div>
-          <div className="md:hidden flex items-center gap-2 ml-2 flex-shrink-0">
+          <div className="md:hidden flex items-center gap-2 ml-auto flex-shrink-0">
             {thread.contact?.id && (
               <CallButton
                 iconOnly
@@ -229,7 +236,7 @@ export default async function InboxThreadPage({
         anteriores={thread.hayAnteriores ? { href: hrefAnteriores(conversationId, sp, limite) } : null}
       />
 
-      <MarkReadOnOpen conversationId={conversationId} />
+      <MarkReadOnOpen conversationId={conversationId} lastInboundId={lastInboundId} />
       <Poller />
     </div>
   );

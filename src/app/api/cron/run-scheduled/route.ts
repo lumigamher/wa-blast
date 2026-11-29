@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, eq, inArray, lte, isNotNull, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
@@ -6,6 +7,7 @@ import { campaignRecipients, campaigns } from "@/lib/db/schema";
 import { getWorker } from "@/lib/campaigns/worker";
 import { sweepAgentJobs } from "@/lib/agent/queue";
 import { cancelarCobrosVencidos } from "@/lib/tienda/cobro";
+import { pruneOldDrops, pruneOldMessageEvents } from "@/lib/meta/webhook-drops";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -71,9 +73,41 @@ export async function recoverStuckCampaigns(db: DB): Promise<string[]> {
   return recovered;
 }
 
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
+
+/**
+ * Autoriza al cron: `Authorization: Bearer <CRON_SECRET>` (preferido) o `?secret=`
+ * (compatibilidad mientras se actualiza el crontab del servidor). Comparación en tiempo constante.
+ */
+export function isCronAuthorized(req: Request, expected = process.env.CRON_SECRET): boolean {
+  if (!expected) {
+    if (process.env.NODE_ENV === "production") {
+      console.error("[cron] CRON_SECRET no está definido en producción: el cron rechaza todas las llamadas");
+    }
+    return false;
+  }
+  const auth = req.headers.get("authorization");
+  if (auth?.startsWith("Bearer ") && safeEqual(auth.slice(7).trim(), expected)) return true;
+  const q = new URL(req.url).searchParams.get("secret");
+  return q != null && safeEqual(q, expected);
+}
+
+// Las purgas no necesitan correr cada minuto.
+const PRUNE_EVERY_MS = 60 * 60 * 1000;
+let lastPruneAt = 0;
+
+/** Retención: drops del webhook 7 días (llevan teléfonos), eventos de dedupe 60 días. */
+export async function pruneWebhookTables(db: DB): Promise<{ drops: number; events: number }> {
+  return { drops: await pruneOldDrops(db, 7), events: await pruneOldMessageEvents(db, 60) };
+}
+
 export async function GET(req: Request) {
-  const secret = new URL(req.url).searchParams.get("secret");
-  if (secret !== process.env.CRON_SECRET) {
+  if (!isCronAuthorized(req)) {
     return new NextResponse("forbidden", { status: 403 });
   }
 
@@ -124,6 +158,16 @@ export async function GET(req: Request) {
     agentJobs = await sweepAgentJobs(db, new Date());
   } catch (e) {
     console.error("[agent] sweep error", e);
+  }
+
+  if (Date.now() - lastPruneAt >= PRUNE_EVERY_MS) {
+    lastPruneAt = Date.now();
+    try {
+      const p = await pruneWebhookTables(db);
+      if (p.drops + p.events > 0) console.log("[cron] purga webhook", p);
+    } catch (e) {
+      console.error("[cron] purga webhook error", e);
+    }
   }
 
   return NextResponse.json({ ok: true, triggered: ids, recovered, agentJobs });

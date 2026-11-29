@@ -1,6 +1,6 @@
 import type { DecryptedSettings } from "@/lib/org/settings";
 import { env } from "@/lib/env";
-import { GRAPH_TIMEOUT_MS } from "./client";
+import { graphFetch } from "./client";
 
 // Settings de calling probado en v22 (Fase 1). Las acciones de llamada
 // (accept/reject/terminate) usan la versión configurable (default v24).
@@ -35,10 +35,11 @@ export async function getCallingSettings(
   if (!s.metaPhoneId || !s.metaAccessToken) {
     return { error: "Meta no configurado" };
   }
-  const res = await fetch(`${GRAPH}/${s.metaPhoneId}/settings`, {
+  const out = await graphFetch(`${GRAPH}/${s.metaPhoneId}/settings`, {
     headers: { authorization: `Bearer ${s.metaAccessToken}` },
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error.message };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     return { error: j.error?.message ?? "No se pudo leer la configuración" };
@@ -54,15 +55,16 @@ export async function setCallingSettings(
   if (!s.metaPhoneId || !s.metaAccessToken) {
     return { error: "Meta no configurado" };
   }
-  const res = await fetch(`${GRAPH}/${s.metaPhoneId}/settings`, {
+  const out = await graphFetch(`${GRAPH}/${s.metaPhoneId}/settings`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${s.metaAccessToken}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({ calling: patch }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error.message };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     return { error: j.error?.message ?? "No se pudo guardar" };
@@ -99,15 +101,16 @@ export async function callAction(
   if (!s.metaPhoneId || !s.metaAccessToken) {
     return { error: "Meta no configurado" };
   }
-  const res = await fetch(`${GRAPH_CALLS}/${s.metaPhoneId}/calls`, {
+  const out = await graphFetch(`${GRAPH_CALLS}/${s.metaPhoneId}/calls`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${s.metaAccessToken}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({ messaging_product: "whatsapp", ...body }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error.message };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { message?: string; code?: number } };
     return { error: friendlyCallError(j.error?.code, j.error?.message ?? "Acción de llamada falló") };
@@ -132,7 +135,7 @@ export async function requestCallPermission(
   toPhone: string,
 ): Promise<{ ok: true } | { error: string }> {
   if (!s.metaPhoneId || !s.metaAccessToken) return { error: "Meta no configurado" };
-  const res = await fetch(`${GRAPH}/${s.metaPhoneId}/messages`, {
+  const out = await graphFetch(`${GRAPH}/${s.metaPhoneId}/messages`, {
     method: "POST",
     headers: { authorization: `Bearer ${s.metaAccessToken}`, "content-type": "application/json" },
     body: JSON.stringify({
@@ -146,8 +149,9 @@ export async function requestCallPermission(
         action: { name: "call_permission_request" },
       },
     }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error.message };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     return { error: j.error?.message ?? "No se pudo solicitar permiso" };
@@ -161,7 +165,7 @@ export async function placeCall(
   toPhone: string,
 ): Promise<{ ok: true; callId: string } | { error: string }> {
   if (!s.metaPhoneId || !s.metaAccessToken) return { error: "Meta no configurado" };
-  const res = await fetch(`${GRAPH_CALLS}/${s.metaPhoneId}/calls`, {
+  const out = await graphFetch(`${GRAPH_CALLS}/${s.metaPhoneId}/calls`, {
     method: "POST",
     headers: { authorization: `Bearer ${s.metaAccessToken}`, "content-type": "application/json" },
     body: JSON.stringify({
@@ -170,8 +174,9 @@ export async function placeCall(
       action: "connect",
       session: { sdp: offerSdp, sdp_type: "offer" },
     }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error.message };
+  const res = out.res;
   const rawRes = await res.text();
   console.log(`[placeCall] status=${res.status} to=${toPhone} body=${rawRes.slice(0, 400)}`);
   if (!res.ok) {

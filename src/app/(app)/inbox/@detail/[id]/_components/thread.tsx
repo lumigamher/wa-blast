@@ -25,6 +25,7 @@ import type { messages as messagesSchema } from "@/lib/db/schema";
 import { sendReactionAction } from "../../../actions";
 import { AudioPlayer } from "./audio-player";
 import { explainMetaError } from "@/lib/meta/error-explain";
+import { claveDiaBogota, etiquetaDiaBogota, horaBogota } from "@/lib/format/time-bogota";
 import { CallEntry } from "./call-entry";
 import { EmojiPicker } from "./emoji-picker";
 import { MediaImage } from "./media-image";
@@ -98,30 +99,7 @@ function replyLabel(message: Message): string {
 }
 
 function dayLabel(d: Date): string {
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-
-  if (
-    d.getFullYear() === today.getFullYear() &&
-    d.getMonth() === today.getMonth() &&
-    d.getDate() === today.getDate()
-  ) {
-    return "Hoy";
-  }
-
-  if (
-    d.getFullYear() === yesterday.getFullYear() &&
-    d.getMonth() === yesterday.getMonth() &&
-    d.getDate() === yesterday.getDate()
-  ) {
-    return "Ayer";
-  }
-
-  return d.toLocaleDateString("es-CO", {
-    day: "numeric",
-    month: "long",
-  });
+  return etiquetaDiaBogota(d);
 }
 
 export function Thread({
@@ -207,10 +185,7 @@ export function Thread({
         const prevDay = prevItem ? new Date(prevItem.at) : null;
 
         const isDifferentDay =
-          !prevDay ||
-          currentDay.getFullYear() !== prevDay.getFullYear() ||
-          currentDay.getMonth() !== prevDay.getMonth() ||
-          currentDay.getDate() !== prevDay.getDate();
+          !prevDay || claveDiaBogota(currentDay) !== claveDiaBogota(prevDay);
 
         return (
           <div
@@ -260,10 +235,7 @@ function MessageBubble({
   } | null>(null);
   const [reactionsLoading, setReactionsLoading] = useState(false);
   const isOutbound = message.direction === "out";
-  const time = message.createdAt.toLocaleTimeString("es-CO", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const time = horaBogota(message.createdAt);
 
   const quickEmojis = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
   const contextMenuRef = useRef<HTMLDivElement>(null);
@@ -341,7 +313,7 @@ function MessageBubble({
             {/* Hover action toolbar - anchored to bubble, inner side */}
             {!isOutbound && message.wamid && (
               <div
-                className={`absolute top-0 z-20 opacity-0 group-hover:opacity-100 transition-opacity ${
+                className={`absolute top-0 z-20 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity ${
                   isOutbound
                     ? "left-0 -translate-x-full pr-1"
                     : "right-0 translate-x-full pl-1"
@@ -415,6 +387,8 @@ function MessageBubble({
         {contextMenu && (
           <div
             ref={contextMenuRef}
+            role="menu"
+            aria-label="Acciones del mensaje"
             className="fixed z-50 bg-white dark:bg-slate-800 border border-muted rounded-md shadow-lg overflow-hidden"
             style={{
               left: `${contextMenu.x}px`,
@@ -432,7 +406,8 @@ function MessageBubble({
                 }
                 setContextMenu(null);
               }}
-              className="w-full text-left px-3 py-2 text-xs hover:bg-muted transition-colors"
+              role="menuitem"
+              className="w-full text-left px-3 py-2 text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-none transition-colors"
             >
               Responder
             </button>
@@ -441,7 +416,8 @@ function MessageBubble({
                 setShowReactionPopover(true);
                 setContextMenu(null);
               }}
-              className="w-full text-left px-3 py-2 text-xs hover:bg-muted transition-colors border-t border-muted"
+              role="menuitem"
+              className="w-full text-left px-3 py-2 text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-none transition-colors border-t border-muted"
             >
               Reaccionar
             </button>
@@ -500,7 +476,7 @@ function MessageBubble({
           {/* Hover action toolbar - anchored to bubble, inner side */}
           {!isOutbound && message.wamid && (
             <div
-              className={`absolute top-0 z-20 opacity-0 group-hover:opacity-100 transition-opacity ${
+              className={`absolute top-0 z-20 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity ${
                 isOutbound
                   ? "left-0 -translate-x-full pr-1"
                   : "right-0 translate-x-full pl-1"
@@ -586,6 +562,8 @@ function MessageBubble({
       {contextMenu && (
         <div
           ref={contextMenuRef}
+          role="menu"
+          aria-label="Acciones del mensaje"
           className="fixed z-50 bg-white dark:bg-slate-800 border border-muted rounded-md shadow-lg overflow-hidden"
           style={{
             left: `${contextMenu.x}px`,
@@ -603,7 +581,8 @@ function MessageBubble({
               }
               setContextMenu(null);
             }}
-            className="w-full text-left px-3 py-2 text-xs hover:bg-muted transition-colors"
+            role="menuitem"
+              className="w-full text-left px-3 py-2 text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-none transition-colors"
           >
             Responder
           </button>
@@ -612,7 +591,8 @@ function MessageBubble({
               setShowReactionPopover(true);
               setContextMenu(null);
             }}
-            className="w-full text-left px-3 py-2 text-xs hover:bg-muted transition-colors border-t border-muted"
+            role="menuitem"
+              className="w-full text-left px-3 py-2 text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-none transition-colors border-t border-muted"
           >
             Reaccionar
           </button>
@@ -653,10 +633,7 @@ function StatusIcon({
 }
 
 function NoteBubble({ note }: { note: Note }) {
-  const time = note.createdAt.toLocaleTimeString("es-CO", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const time = horaBogota(note.createdAt);
 
   return (
     <div className="my-1 flex justify-center">

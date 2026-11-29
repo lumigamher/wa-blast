@@ -1,3 +1,5 @@
+import { formatPhoneDisplay } from "@/lib/format/phone-display";
+
 /**
  * Cómo se nombra a una persona en la interfaz.
  *
@@ -5,12 +7,15 @@
  * asumir que hay número que mostrar. Este helper es el único lugar que decide,
  * para que las pantallas no repitan la cadena de fallbacks.
  */
-export function displayIdentity(p: {
-  name?: string | null;
-  username?: string | null;
-  phone?: string | null;
-  bsuid?: string | null;
-}): string {
+export function displayIdentity(
+  p: {
+    name?: string | null;
+    username?: string | null;
+    phone?: string | null;
+    bsuid?: string | null;
+  },
+  opts: { formatPhone?: boolean } = {},
+): string {
   const limpio = (v?: string | null) => (v && v.trim() ? v.trim() : null);
 
   const name = limpio(p.name);
@@ -20,7 +25,7 @@ export function displayIdentity(p: {
   if (username) return username.startsWith("@") ? username : `@${username}`;
 
   const phone = limpio(p.phone);
-  if (phone) return phone;
+  if (phone) return opts.formatPhone ? formatPhoneDisplay(phone) : phone;
 
   // El BSUID entero es ilegible ("US.13491208655302741918"): se abrevia dejando
   // el país y la cola, que basta para distinguir dos conversaciones.

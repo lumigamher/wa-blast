@@ -1,3 +1,4 @@
+import { horaBogota } from "@/lib/format/time-bogota";
 import { PhoneIncomingIcon, PhoneMissedIcon, PhoneOutgoingIcon } from "lucide-react";
 
 export function CallEntry({
@@ -30,10 +31,7 @@ export function CallEntry({
     : call.direction === "out"
       ? `Llamada saliente${dur ? ` · ${dur}` : ""}`
       : `Llamada contestada${dur ? ` · ${dur}` : ""}`;
-  const time = call.createdAt.toLocaleTimeString("es-CO", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const time = horaBogota(call.createdAt);
   return (
     <div className="my-2 flex flex-col items-center gap-1">
       <div

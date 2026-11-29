@@ -26,8 +26,46 @@ export type SendFlowParams = {
 export type MetaError = {
   code: number;
   message: string;
-  type: "rate_limit" | "invalid_number" | "outside_24h" | "template_paused" | "auth" | "unknown";
+  type:
+    | "rate_limit"
+    | "invalid_number"
+    | "outside_24h"
+    | "undeliverable"
+    | "template_paused"
+    | "auth"
+    | "timeout"
+    | "unknown";
 };
+
+/**
+ * fetch a Graph que nunca lanza: un timeout o un fallo de red se devuelven como
+ * `{ error }` tipado (así no revienta la server action). El timeout se distingue
+ * de un rechazo de Meta con type "timeout".
+ */
+export async function graphFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = GRAPH_TIMEOUT_MS,
+): Promise<{ res: Response } | { error: MetaError }> {
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    return { res };
+  } catch (e) {
+    const name = (e as { name?: string } | null)?.name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      return { error: { code: 0, message: "Tiempo de espera agotado con Meta", type: "timeout" } };
+    }
+    return { error: { code: 0, message: "No se pudo conectar con Meta", type: "unknown" } };
+  }
+}
+
+async function readJson<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
 
 export async function sendText(
   settings: DecryptedSettings,
@@ -44,22 +82,22 @@ export async function sendText(
     text: { body: p.body },
   };
   if (p.replyTo) payload.context = { message_id: p.replyTo };
-  const res = await fetch(url, {
+  const out = await graphFetch(url, {
     method: "POST",
     headers: {
       authorization: `Bearer ${settings.metaAccessToken}`,
       "content-type": "application/json",
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
 
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(body.error?.code, body.error?.message) };
   }
-  const body = (await res.json()) as { messages: { id: string }[] };
-  return { wamid: body.messages[0].id };
+  return wamidFrom(await readJson<{ messages?: { id: string }[] }>(res));
 }
 
 export async function sendTemplate(
@@ -70,7 +108,7 @@ export async function sendTemplate(
     return { error: { code: 0, message: "Meta creds not configured", type: "auth" } };
   }
   const url = `https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`;
-  const res = await fetch(url, {
+  const out = await graphFetch(url, {
     method: "POST",
     headers: {
       authorization: `Bearer ${settings.metaAccessToken}`,
@@ -86,15 +124,15 @@ export async function sendTemplate(
         components: p.components ?? [],
       },
     }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
 
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(body.error?.code, body.error?.message) };
   }
-  const body = (await res.json()) as { messages: { id: string }[] };
-  return { wamid: body.messages[0].id };
+  return wamidFrom(await readJson<{ messages?: { id: string }[] }>(res));
 }
 
 export async function sendFlow(
@@ -106,7 +144,7 @@ export async function sendFlow(
   }
   const url = `https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`;
   const flowToken = `flow_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  const res = await fetch(url, {
+  const out = await graphFetch(url, {
     method: "POST",
     headers: {
       authorization: `Bearer ${settings.metaAccessToken}`,
@@ -131,15 +169,15 @@ export async function sendFlow(
         },
       },
     }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
 
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(body.error?.code, body.error?.message) };
   }
-  const body = (await res.json()) as { messages: { id: string }[] };
-  return { wamid: body.messages[0].id };
+  return wamidFrom(await readJson<{ messages?: { id: string }[] }>(res));
 }
 
 export async function markRead(
@@ -150,12 +188,13 @@ export async function markRead(
     return { error: { code: 0, message: "Meta creds not configured", type: "auth" } };
   const body: Record<string, unknown> = { messaging_product: "whatsapp", status: "read", message_id: p.wamid };
   if (p.typing) body.typing_indicator = { type: "text" };
-  const res = await fetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`, {
+  const out = await graphFetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`, {
     method: "POST",
     headers: { authorization: `Bearer ${settings.metaAccessToken}`, "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(j.error?.code, j.error?.message) };
@@ -173,17 +212,19 @@ export async function uploadMedia(
   form.append("messaging_product", "whatsapp");
   form.append("type", p.mime);
   form.append("file", new Blob([p.bytes], { type: p.mime }), p.filename ?? "upload");
-  const res = await fetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/media`, {
+  const out = await graphFetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/media`, {
     method: "POST",
     headers: { authorization: `Bearer ${settings.metaAccessToken}` },
     body: form,
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(j.error?.code, j.error?.message) };
   }
-  const j = (await res.json()) as { id: string };
+  const j = await readJson<{ id?: string }>(res);
+  if (!j?.id) return { error: { code: 0, message: "Respuesta inválida de Meta", type: "unknown" } };
   return { mediaId: j.id };
 }
 
@@ -198,18 +239,18 @@ export async function sendMedia(
   if (p.filename && p.kind === "document") media.filename = p.filename;
   const body: Record<string, unknown> = { messaging_product: "whatsapp", ...addressFields(p.to), type: p.kind, [p.kind]: media };
   if (p.replyTo) body.context = { message_id: p.replyTo };
-  const res = await fetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`, {
+  const out = await graphFetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`, {
     method: "POST",
     headers: { authorization: `Bearer ${settings.metaAccessToken}`, "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(j.error?.code, j.error?.message) };
   }
-  const j = (await res.json()) as { messages: { id: string }[] };
-  return { wamid: j.messages[0].id };
+  return wamidFrom(await readJson<{ messages?: { id: string }[] }>(res));
 }
 
 export async function sendReaction(
@@ -218,24 +259,31 @@ export async function sendReaction(
 ): Promise<{ wamid: string } | { error: MetaError }> {
   if (!settings.metaPhoneId || !settings.metaAccessToken)
     return { error: { code: 0, message: "Meta creds not configured", type: "auth" } };
-  const res = await fetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`, {
+  const out = await graphFetch(`https://graph.facebook.com/v22.0/${settings.metaPhoneId}/messages`, {
     method: "POST",
     headers: { authorization: `Bearer ${settings.metaAccessToken}`, "content-type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", ...addressFields(p.to), type: "reaction", reaction: { message_id: p.wamid, emoji: p.emoji } }),
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
+  if ("error" in out) return { error: out.error };
+  const res = out.res;
   if (!res.ok) {
     const j = (await res.json().catch(() => ({}))) as { error?: { code: number; message: string } };
     return { error: classify(j.error?.code, j.error?.message) };
   }
-  const j = (await res.json()) as { messages: { id: string }[] };
-  return { wamid: j.messages[0].id };
+  return wamidFrom(await readJson<{ messages?: { id: string }[] }>(res));
 }
 
-function classify(code?: number, message?: string): MetaError {
+function wamidFrom(body: { messages?: { id: string }[] } | null): { wamid: string } | { error: MetaError } {
+  const id = body?.messages?.[0]?.id;
+  if (!id) return { error: { code: 0, message: "Respuesta inválida de Meta", type: "unknown" } };
+  return { wamid: id };
+}
+
+export function classify(code?: number, message?: string): MetaError {
   const msg = message ?? "unknown";
   if (code === 130429) return { code, message: msg, type: "rate_limit" };
-  if (code === 131026 || code === 131047) return { code, message: msg, type: "outside_24h" };
+  if (code === 131047) return { code, message: msg, type: "outside_24h" };
+  if (code === 131026) return { code, message: msg, type: "undeliverable" };
   if (code === 132000 || code === 132001 || code === 132007)
     return { code: code, message: msg, type: "template_paused" };
   if (code === 190 || code === 10) return { code: code, message: msg, type: "auth" };

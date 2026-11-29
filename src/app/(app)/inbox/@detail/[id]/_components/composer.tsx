@@ -2,6 +2,7 @@
 
 import { PaperclipIcon, SendIcon, XIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addNoteAction,
@@ -16,6 +17,37 @@ import type { ReplyTarget } from "./thread";
 import { VoiceRecorder } from "./voice-recorder";
 import { WhatsAppText } from "@/components/whatsapp-text";
 import { stripWhatsAppFormat } from "@/lib/format/whatsapp-render";
+import { errorDeTamano, type MediaKind } from "@/lib/inbox/media-limits";
+
+/** Tipo de envío según el mime del archivo. */
+function kindDeMime(mime: string): MediaKind {
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime.startsWith("video/")) return "video";
+  return "document";
+}
+
+/**
+ * Convierte una excepción de una server action en un resultado mostrable.
+ * Si fue por tiempo de espera el mensaje pudo haber salido igual: se avisa.
+ */
+function resultadoDeError(e: unknown): SendResult {
+  const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
+  if (/body exceeded|too large|413/i.test(msg)) {
+    return { ok: false, error: "El archivo es demasiado grande para enviarlo." };
+  }
+  if (/timeout|timed out|ETIMEDOUT|abort|504|gateway/i.test(msg)) {
+    return {
+      ok: false,
+      error:
+        "La respuesta tardó demasiado. Puede que sí se haya enviado: revisa la conversación antes de reintentar.",
+    };
+  }
+  return {
+    ok: false,
+    error: "No se pudo completar el envío. Revisa tu conexión e inténtalo de nuevo.",
+  };
+}
 
 type Template = {
   name: string;
@@ -101,6 +133,10 @@ export function Composer({
     );
   }, [quickReplySearch, quickReplies]);
 
+  const enfocarTextarea = () => {
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
   const handleSendText = async (formData: FormData) => {
     const body = formData.get("message") as string;
     if (!body?.trim()) {
@@ -108,13 +144,21 @@ export function Composer({
       return;
     }
     setIsPending(true);
-    const result = await sendMessageAction(
-      conversationId,
-      body,
-      replyTo ? { replyTo: replyTo.wamid } : undefined,
-    );
+    let result: SendResult;
+    try {
+      result = await sendMessageAction(
+        conversationId,
+        body,
+        replyTo ? { replyTo: replyTo.wamid } : undefined,
+      );
+    } catch (e) {
+      result = resultadoDeError(e);
+      toast.error(result.ok ? "" : result.error);
+    } finally {
+      setIsPending(false);
+      enfocarTextarea();
+    }
     setState(result);
-    setIsPending(false);
     if (result.ok) {
       const form = document.querySelector(
         'form[data-composer="text"]',
@@ -134,14 +178,21 @@ export function Composer({
       return err;
     }
     setIsTemplatePending(true);
-    const { sendTemplateToConversationAction } = await import("../../../actions");
-    const result = await sendTemplateToConversationAction(conversationId, {
-      templateName: selectedTemplate.name,
-      language: selectedTemplate.language,
-      params: templateVars,
-    });
+    let result: SendResult;
+    try {
+      const { sendTemplateToConversationAction } = await import("../../../actions");
+      result = await sendTemplateToConversationAction(conversationId, {
+        templateName: selectedTemplate.name,
+        language: selectedTemplate.language,
+        params: templateVars,
+      });
+    } catch (e) {
+      result = resultadoDeError(e);
+      toast.error(result.ok ? "" : result.error);
+    } finally {
+      setIsTemplatePending(false);
+    }
     setTemplateState(result);
-    setIsTemplatePending(false);
     if (result.ok) {
       setSelectedTemplate(null);
       setTemplateVars([]);
@@ -153,25 +204,26 @@ export function Composer({
     if (!selectedFile) return;
 
     setIsPending(true);
-    const kind = selectedFile.mime.startsWith("image/")
-      ? "image"
-      : selectedFile.mime.startsWith("audio/")
-        ? "audio"
-        : selectedFile.mime.startsWith("video/")
-          ? "video"
-          : "document";
+    const kind = kindDeMime(selectedFile.mime);
 
-    const result = await sendMediaAction(conversationId, {
-      kind,
-      dataBase64: selectedFile.base64,
-      mime: selectedFile.mime,
-      filename: selectedFile.name,
-      caption: selectedFile.caption || undefined,
-      replyTo: replyTo?.wamid || undefined,
-    });
+    let result: SendResult;
+    try {
+      result = await sendMediaAction(conversationId, {
+        kind,
+        dataBase64: selectedFile.base64,
+        mime: selectedFile.mime,
+        filename: selectedFile.name,
+        caption: selectedFile.caption || undefined,
+        replyTo: replyTo?.wamid || undefined,
+      });
+    } catch (e) {
+      result = resultadoDeError(e);
+      toast.error(result.ok ? "" : result.error);
+    } finally {
+      setIsPending(false);
+    }
 
     setState(result);
-    setIsPending(false);
 
     if (result.ok) {
       setSelectedFile(null);
@@ -183,12 +235,23 @@ export function Composer({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    // Topes de WhatsApp (y del envío por server action) antes de leer el archivo.
+    const mime = file.type || "application/octet-stream";
+    const errTam = errorDeTamano(kindDeMime(mime), file.size);
+    if (errTam) {
+      setState({ ok: false, error: errTam });
+      toast.error(errTam);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    setState(null);
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const base64 = (event.target?.result as string).split(",")[1] || "";
       setSelectedFile({
         name: file.name,
-        mime: file.type,
+        mime,
         base64,
         caption: "",
       });
@@ -221,9 +284,11 @@ export function Composer({
       );
     }
 
+    setHasText(true);
     setQuickReplySearch("");
     setShowQuickReplyDropdown(false);
     setSelectedQuickReplyIndex(-1);
+    enfocarTextarea();
   };
 
   const handleEmojiPick = (emoji: string) => {
@@ -494,10 +559,11 @@ export function Composer({
                       ref={textareaRef}
                       name="message"
                       placeholder="Escribe un mensaje…  ( / para respuestas rápidas )"
-                      disabled={isPending}
+                      readOnly={isPending}
+                      aria-label="Mensaje"
                       onKeyDown={handleTextareaKeyDown}
                       onChange={handleTextareaChange}
-                      className="flex-1 max-h-32 resize-none border-0 bg-transparent px-1 py-2 text-sm focus:outline-none focus:ring-0 disabled:opacity-50 placeholder-muted-foreground"
+                      className="flex-1 max-h-32 resize-none border-0 bg-transparent px-1 py-2 text-sm focus:outline-none focus:ring-0 read-only:opacity-60 placeholder-muted-foreground"
                       rows={1}
                     />
                     {selectedFile ? (
@@ -524,13 +590,20 @@ export function Composer({
                         disabled={isPending || !windowOpen}
                         onSend={async (dataBase64, mime) => {
                           setIsPending(true);
-                          const result = await sendVoiceAction(conversationId, {
-                            dataBase64,
-                            mime,
-                            replyTo: replyTo?.wamid,
-                          });
+                          let result: SendResult;
+                          try {
+                            result = await sendVoiceAction(conversationId, {
+                              dataBase64,
+                              mime,
+                              replyTo: replyTo?.wamid,
+                            });
+                          } catch (e) {
+                            result = resultadoDeError(e);
+                            toast.error(result.ok ? "" : result.error);
+                          } finally {
+                            setIsPending(false);
+                          }
                           setState(result);
-                          setIsPending(false);
                           if (result.ok) {
                             router.refresh();
                             onReplyToChange?.(null);

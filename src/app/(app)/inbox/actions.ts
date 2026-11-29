@@ -14,7 +14,9 @@ import { sendMedia, sendReaction, sendTemplate, sendText, uploadMedia } from "@/
 import { recipientFrom } from "@/lib/meta/recipient";
 import { getOrgSettings } from "@/lib/org/settings";
 import { getMediaAsset, saveMediaAsset } from "@/lib/media/store";
-import { toOggOpus, toWebpSticker } from "@/lib/media/transcode";
+import { isWhatsAppImageMime, toJpeg, toOggOpus, toWebpSticker } from "@/lib/media/transcode";
+import { explainMetaError } from "@/lib/meta/error-explain";
+import { decodificarBase64, validarAdjunto } from "@/lib/inbox/media-limits";
 import { addNote, deleteNote } from "@/lib/inbox/notes";
 import { addSticker, listStickers } from "@/lib/inbox/stickers";
 import { listTemplates, credsFromSettings } from "@/lib/meta/graph";
@@ -203,18 +205,42 @@ export async function sendMediaAction(
   const thread = await getThread(db, orgId, conversationId);
   if (!thread) return { ok: false, error: "Conversación no encontrada" };
 
+  if (!isWindowOpen(thread.conversation.lastIncomingAt)) {
+    return { ok: false, error: "La ventana de 24h está cerrada. Usa una plantilla.", windowClosed: true };
+  }
+
+  if (!["image", "audio", "video", "document"].includes(input.kind)) {
+    return { ok: false, error: "Tipo de archivo no válido." };
+  }
+  const decoded = decodificarBase64(input.dataBase64 ?? "");
+  if (!decoded) return { ok: false, error: "No se pudo leer el archivo. Intenta adjuntarlo de nuevo." };
+  const invalido = validarAdjunto({ kind: input.kind, mime: input.mime ?? "", bytes: decoded });
+  if (invalido) return { ok: false, error: invalido };
+
   const settings = await getOrgSettings(db, orgId);
 
-  // Decode base64 to ArrayBuffer
-  const binaryString = atob(input.dataBase64);
-  const bytes = new Uint8Array(binaryString.length);
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
+  let mime = input.mime.toLowerCase();
+  let bytesToSend: Uint8Array = decoded;
+  // WhatsApp solo entrega jpeg/png: webp, heic y gif se convierten a jpeg.
+  if (input.kind === "image" && !isWhatsAppImageMime(mime)) {
+    try {
+      bytesToSend = await toJpeg(decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset + decoded.byteLength) as ArrayBuffer);
+      mime = "image/jpeg";
+    } catch {
+      return { ok: false, error: "No se pudo preparar la imagen. Prueba con una JPG o PNG." };
+    }
   }
-  const arrayBuffer = bytes.buffer;
+  const arrayBuffer = bytesToSend.buffer.slice(
+    bytesToSend.byteOffset,
+    bytesToSend.byteOffset + bytesToSend.byteLength,
+  ) as ArrayBuffer;
+  const filename =
+    input.kind === "image" && mime === "image/jpeg" && input.filename
+      ? input.filename.replace(/\.[^.]+$/, "") + ".jpg"
+      : input.filename;
 
   // Upload media
-  const uploadRes = await uploadMedia(settings, { bytes: arrayBuffer, mime: input.mime, filename: input.filename });
+  const uploadRes = await uploadMedia(settings, { bytes: arrayBuffer, mime, filename });
   if ("error" in uploadRes) {
     await recordOutboundMessage(db, {
       orgId,
@@ -225,7 +251,7 @@ export async function sendMediaAction(
       status: "failed",
       errorMessage: uploadRes.error.message,
     });
-    return { ok: false, error: `No se pudo subir el archivo: ${uploadRes.error.message}` };
+    return { ok: false, error: `No se pudo subir el archivo: ${explainMetaError(uploadRes.error.message)}` };
   }
 
   // Send media
@@ -234,7 +260,7 @@ export async function sendMediaAction(
     kind: input.kind,
     mediaId: uploadRes.mediaId,
     caption: input.caption,
-    filename: input.filename,
+    filename,
     replyTo: input.replyTo,
   });
 
@@ -248,10 +274,10 @@ export async function sendMediaAction(
       status: "failed",
       errorMessage: sendRes.error.message,
     });
-    return { ok: false, error: `No se pudo enviar: ${sendRes.error.message}` };
+    return { ok: false, error: `No se pudo enviar: ${explainMetaError(sendRes.error.message)}` };
   }
 
-  const asset = await saveMediaAsset(db, { orgId, bytes: arrayBuffer, mime: input.mime, kind: input.kind });
+  const asset = await saveMediaAsset(db, { orgId, bytes: arrayBuffer, mime, kind: input.kind });
   await recordOutboundMessage(db, {
     orgId, conversationId, wamid: sendRes.wamid, type: input.kind,
     body: input.caption ?? null, status: "sent", mediaId: asset.id, replyToWamid: input.replyTo,

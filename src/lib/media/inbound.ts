@@ -3,13 +3,47 @@ import type { DB } from "@/lib/db/client";
 import { inboxMediaCache } from "@/lib/db/schema";
 import { saveMediaAsset } from "@/lib/media/store";
 
+export const MEDIA_DOWNLOAD_TIMEOUT_MS = 20_000;
+export const MAX_INBOUND_MEDIA_BYTES = 25 * 1024 * 1024;
+const GRAPH_META_TIMEOUT_MS = 15_000;
+
+/** Descarga con timeout y tope de tamaño (content-length y bytes leídos). Falla suave: null. */
 async function download(url: string, token: string): Promise<ArrayBuffer | null> {
-  const r = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-  if (!r.ok) {
-    console.log("[MEDIA-DBG] download FAIL", r.status); // TEMPORAL: diagnóstico
+  try {
+    const r = await fetch(url, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
+    });
+    if (!r.ok) return null;
+    const declared = Number(r.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > MAX_INBOUND_MEDIA_BYTES) {
+      await r.body?.cancel().catch(() => {});
+      return null;
+    }
+    if (!r.body) return null;
+    const reader = r.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_INBOUND_MEDIA_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    return out.buffer;
+  } catch {
     return null;
   }
-  return r.arrayBuffer();
 }
 
 /**
@@ -48,21 +82,16 @@ export async function ensureInboundMedia(
     // 1) Url directo del webhook (rápido, sin llamada a Graph)
     if (p.directUrl) {
       bytes = await download(p.directUrl, p.accessToken);
-      if (bytes) console.log("[MEDIA-DBG] direct url OK", mime); // TEMPORAL
-      else console.log("[MEDIA-DBG] direct url FAIL → fallback a metadata"); // TEMPORAL
     }
 
     // 2) Fallback: Graph GET /{mediaId} → { url, mime_type }
     if (!bytes) {
-      const metaRes = await fetch(`https://graph.facebook.com/v22.0/${p.metaMediaId}`, {
+      const metaRes = await fetch(`https://graph.facebook.com/v22.0/${encodeURIComponent(p.metaMediaId)}`, {
         headers: { authorization: `Bearer ${p.accessToken}` },
+        signal: AbortSignal.timeout(GRAPH_META_TIMEOUT_MS),
       });
-      if (!metaRes.ok) {
-        console.log("[MEDIA-DBG] metadata FAIL", metaRes.status, (await metaRes.text().catch(() => "")).slice(0, 300)); // TEMPORAL
-        return null;
-      }
+      if (!metaRes.ok) return null;
       const meta = (await metaRes.json()) as { url: string; mime_type: string };
-      console.log("[MEDIA-DBG] metadata OK", JSON.stringify(meta).slice(0, 300)); // TEMPORAL
       bytes = await download(meta.url, p.accessToken);
       if (!bytes) return null;
       mime = meta.mime_type;

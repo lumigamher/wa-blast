@@ -1,5 +1,10 @@
 import { describe, expect, test, vi } from "vitest";
-import { forwardWebhook } from "@/lib/meta/forward";
+
+vi.mock("@/lib/security/validate-forward-url", () => ({
+  validateForwardUrl: vi.fn(async () => ({ ok: true })),
+}));
+
+const { forwardWebhook } = await import("@/lib/meta/forward");
 
 describe("forwardWebhook", () => {
   test("succeeds on first try", async () => {

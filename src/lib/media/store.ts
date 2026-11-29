@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
@@ -44,4 +44,16 @@ export async function getMediaAsset(db: DB, id: string) {
 export function publicMediaUrl(id: string): string {
   const base = env.PUBLIC_BASE_URL ?? env.BETTER_AUTH_URL;
   return `${base.replace(/\/$/, "")}/media/${id}`;
+}
+
+/** Borra el archivo y la fila del asset (best-effort con el archivo). Solo si es de esa org. */
+export async function deleteMediaAsset(db: DB, orgId: string, id: string): Promise<void> {
+  const [row] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, id));
+  if (!row || row.orgId !== orgId) return;
+  try {
+    rmSync(row.path, { force: true });
+  } catch {
+    // El archivo pudo haberse ido ya; igual se quita la fila.
+  }
+  await db.delete(mediaAssets).where(eq(mediaAssets.id, id));
 }

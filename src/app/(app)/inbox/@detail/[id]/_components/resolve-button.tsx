@@ -53,10 +53,10 @@ export function ResolveButton({
       disabled={isPending}
       aria-label="Resolver conversación"
       title="Resolver conversación"
-      className="h-9 rounded-full px-3.5 text-xs"
+      className="h-9 rounded-full px-2.5 text-xs xl:px-3.5"
     >
       <CheckIcon className="size-4" />
-      Resolver
+      <span className="hidden xl:inline">Resolver</span>
     </Button>
   );
 }

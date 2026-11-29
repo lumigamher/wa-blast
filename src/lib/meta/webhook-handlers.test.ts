@@ -1,3 +1,4 @@
+import { isOptedOut } from "@/lib/optout/registry";
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
@@ -89,6 +90,12 @@ describe("handleInboundMessage: identidad mixta (teléfono + BSUID)", () => {
     await handleInboundMessage(db, "o1", { ...msg("wamid.mix2"), text: { body: "BAJA" } }, ["BAJA"], "Juan", both);
     const [c] = await db.select().from(contacts).where(eq(contacts.id, "ct1"));
     expect(c.optOutAt).not.toBeNull();
+  });
+
+  it("opt-out: queda en el registro aunque no exista el contacto y sobrevive a borrarlo", async () => {
+    const db = await seed();
+    await handleInboundMessage(db, "o1", { ...msg("wamid.mix3"), text: { body: "BAJA" } }, ["BAJA"], "Juan", both);
+    expect(await isOptedOut(db, "o1", both)).toBe(true);
   });
 });
 
@@ -278,5 +285,39 @@ describe("handleInboundMessage: carrito del catálogo", () => {
     await handleInboundMessage(db, "o1", carrito("wamid.cart2"), [], "Juan", identity);
     expect((await guardado(db, "wamid.cart2"))?.body).toContain("2 × variant_n = $400.000");
     expect(nombresDelCatalogo).not.toHaveBeenCalled();
+  });
+});
+
+describe("handleStatusEvent: status sin mensaje todavía (IN-25a)", () => {
+  const status = (ts: number) => ({ id: "wamid.huerfano", status: "delivered" as const, timestamp: String(ts) });
+  const gate = async (db: Awaited<ReturnType<typeof seed>>) =>
+    db.select().from(messageEvents).where(eq(messageEvents.wamid, "wamid.huerfano"));
+
+  it("si la función devuelve false y es reciente: libera el gate y lanza para el reintento", async () => {
+    const db = await seed();
+    vi.mocked(store.updateMessageStatusByWamid).mockResolvedValueOnce(false);
+    await expect(handleStatusEvent(db, "o1", status(Math.floor(Date.now() / 1000)))).rejects.toThrow();
+    expect(await gate(db)).toHaveLength(0);
+  });
+
+  it("si es viejo: libera el gate y no lanza", async () => {
+    const db = await seed();
+    vi.mocked(store.updateMessageStatusByWamid).mockResolvedValueOnce(false);
+    await expect(handleStatusEvent(db, "o1", status(1786000000))).resolves.toBeUndefined();
+    expect(await gate(db)).toHaveLength(0);
+  });
+
+  it("si devuelve undefined (versión actual) se trata como procesado: el gate queda", async () => {
+    const db = await seed();
+    vi.mocked(store.updateMessageStatusByWamid).mockResolvedValueOnce(undefined as unknown as boolean);
+    await handleStatusEvent(db, "o1", status(Math.floor(Date.now() / 1000)));
+    expect(await gate(db)).toHaveLength(1);
+  });
+
+  it("false pero con destinatario de campaña: se procesa y el gate queda", async () => {
+    const db = await seed();
+    vi.mocked(store.updateMessageStatusByWamid).mockResolvedValueOnce(false);
+    await handleStatusEvent(db, "o1", { id: "wamid.out", status: "delivered", timestamp: String(Math.floor(Date.now() / 1000)) });
+    expect((await camp(db)).delivered).toBe(1);
   });
 });

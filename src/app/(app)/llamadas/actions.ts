@@ -2,6 +2,8 @@
 
 import { db } from "@/lib/db/client";
 import { requireOrg } from "@/lib/auth/session";
+import { checkModuleGate } from "@/lib/billing/access";
+import { checkSubscriptionGate } from "@/lib/billing/gate";
 import {
   getCallById,
   getRingingCalls,
@@ -20,9 +22,24 @@ import { env } from "@/lib/env";
 
 type IceServer = { urls: string; username?: string; credential?: string };
 
-export async function pollRingingCallsAction(): Promise<RingingCall[]> {
+const LLAMADAS_NO_INCLUIDAS = "Tu plan no incluye llamadas por WhatsApp.";
+
+/** Módulo + suscripción: las acciones que gastan llamadas de Meta exigen ambos. */
+async function gateLlamadas(orgId: string): Promise<{ error: string } | null> {
+  if (!(await checkModuleGate(db, orgId, "llamadas"))) return { error: LLAMADAS_NO_INCLUIDAS };
+  const sub = await checkSubscriptionGate(db, orgId);
+  if (!sub.ok) return { error: sub.error };
+  return null;
+}
+
+/**
+ * Llamadas entrantes sonando. Si la org no tiene el módulo, responde rápido con
+ * `moduleActive: false` para que CallPanel deje de sondear.
+ */
+export async function pollRingingCallsAction(): Promise<{ moduleActive: boolean; calls: RingingCall[] }> {
   const { orgId } = await requireOrg();
-  return getRingingCalls(db, orgId);
+  if (!(await checkModuleGate(db, orgId, "llamadas"))) return { moduleActive: false, calls: [] };
+  return { moduleActive: true, calls: await getRingingCalls(db, orgId) };
 }
 
 export async function getIceServersAction(): Promise<IceServer[]> {
@@ -82,6 +99,8 @@ export async function requestCallPermissionAction(
   contactId: string,
 ): Promise<{ ok: true } | { error: string }> {
   const { orgId } = await requireOrg();
+  const blocked = await gateLlamadas(orgId);
+  if (blocked) return blocked;
   const [c] = await db.select().from(contacts).where(and(eq(contacts.orgId, orgId), eq(contacts.id, contactId)));
   if (!c) return { error: "Contacto no encontrado" };
   // La API de llamadas de Meta no acepta BSUID: sin teléfono no hay forma de llamar.
@@ -95,6 +114,8 @@ export async function placeCallAction(
   offerSdp: string,
 ): Promise<{ ok: true; callId: string; conversationId: string } | { error: string }> {
   const { orgId } = await requireOrg();
+  const blocked = await gateLlamadas(orgId);
+  if (blocked) return blocked;
   const perm = await getContactCallPermission(db, orgId, contactId);
   if (!perm.valid) return { error: "Sin permiso de llamada vigente" };
   const [c] = await db.select().from(contacts).where(and(eq(contacts.orgId, orgId), eq(contacts.id, contactId)));
