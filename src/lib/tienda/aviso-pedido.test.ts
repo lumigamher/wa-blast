@@ -12,7 +12,7 @@ import {
 } from "@/lib/db/schema";
 import { encrypt } from "@/lib/crypto/encrypt";
 import { sendTemplate, sendText } from "@/lib/meta/client";
-import { textoPagoRecibido } from "./mensajes";
+import { textoDespachado, textoPagoRecibido } from "./mensajes";
 import { atenderAvisoPedido, type AvisoPedido, firmaValida } from "./aviso-pedido";
 
 vi.mock("@/lib/meta/client", () => ({
@@ -24,6 +24,7 @@ const AHORA = new Date("2026-11-28T19:00:00.000Z");
 const HORA = 60 * 60 * 1000;
 
 const AVISO: AvisoPedido = {
+  tipo: "pagado",
   orderId: "order_1",
   displayId: 1234,
   cartId: "cart_1",
@@ -196,6 +197,142 @@ describe("atenderAvisoPedido", () => {
     expect(vi.mocked(sendText).mock.calls[0][1]).toMatchObject({
       body: textoPagoRecibido("Laura", 80000, 1234),
     });
+  });
+});
+
+const GUIA = { numero: "240012345678", url: null, transportadora: "Interrapidísimo" };
+const DESPACHADO: AvisoPedido = { ...AVISO, tipo: "despachado", guia: GUIA };
+const CANCELADO: AvisoPedido = { ...AVISO, tipo: "cancelado" };
+
+/** El pedido ya quedó pagado con el aviso de Medusa, y el envío elegido guardado. */
+async function montarPagado(ultimoEntrante: Date) {
+  const db = await montar(ultimoEntrante);
+  await db
+    .update(orders)
+    .set({
+      status: "pagado",
+      medusaOrderId: "order_1",
+      medusaDisplayId: 1234,
+      shippingQuoteJson: JSON.stringify({ clave: "t:interrapidisimo", nombre: "Interrapidísimo", precio: 12000 }),
+    })
+    .where(eq(orders.id, "p1"));
+  return db;
+}
+
+describe("atenderAvisoPedido: cancelado y despachado", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AHORA);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it("cancelado pasa el pedido a cancelado con nota y no escribe al cliente", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, CANCELADO);
+    expect(r).toEqual({ status: 200 });
+    expect((await pedido(db)).status).toBe("cancelado");
+    expect(await notas(db)).toEqual(["Medusa canceló el pedido #1234. Al cliente no se le escribió: eso lo hace una persona."]);
+    expect(sendText).not.toHaveBeenCalled();
+    expect(sendTemplate).not.toHaveBeenCalled();
+    expect(await db.select().from(messages).where(eq(messages.direction, "out"))).toHaveLength(0);
+  });
+
+  it("cancelado repetido deja una sola nota", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    await atenderAvisoPedido(db, CANCELADO);
+    expect(await atenderAvisoPedido(db, CANCELADO)).toEqual({ status: 200 });
+    expect(await notas(db)).toHaveLength(1);
+  });
+
+  it("un pagado que llega después de la cancelación de Medusa no revive el pedido", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    await atenderAvisoPedido(db, CANCELADO);
+    vi.clearAllMocks();
+    expect(await atenderAvisoPedido(db, AVISO)).toEqual({ status: 200 });
+    expect((await pedido(db)).status).toBe("cancelado");
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it("cancelado con cartId distinto responde 404", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    expect(await atenderAvisoPedido(db, { ...CANCELADO, cartId: "cart_otro" })).toEqual({ status: 404 });
+    expect((await pedido(db)).status).toBe("pagado");
+  });
+
+  it("despachado guarda dispatchedAt y la guía y avisa al cliente", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    const r = await atenderAvisoPedido(db, DESPACHADO);
+    expect(r).toEqual({ status: 200 });
+    const p = await pedido(db);
+    expect(p.status).toBe("pagado");
+    expect(p.dispatchedAt?.getTime()).toBe(AHORA.getTime());
+    expect(JSON.parse(p.shippingQuoteJson ?? "{}")).toEqual({
+      clave: "t:interrapidisimo",
+      nombre: "Interrapidísimo",
+      precio: 12000,
+      guia: GUIA,
+    });
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendText).mock.calls[0][1]).toMatchObject({
+      to: { phone: "+573001234567" },
+      body: textoDespachado(1234, GUIA),
+    });
+    expect(sendTemplate).not.toHaveBeenCalled();
+    const salientes = await db.select().from(messages).where(eq(messages.direction, "out"));
+    expect(salientes.map((m) => m.body)).toEqual([textoDespachado(1234, GUIA)]);
+    expect(await notas(db)).toEqual([]);
+  });
+
+  it("despachado repetido no avisa dos veces", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(messages).where(eq(messages.direction, "out"))).toHaveLength(1);
+  });
+
+  it("despachado fuera de 24h usa la plantilla pedido_despachado", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 30 * HORA));
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect(sendText).not.toHaveBeenCalled();
+    expect(vi.mocked(sendTemplate).mock.calls[0][1]).toEqual({
+      to: { phone: "+573001234567", bsuid: null },
+      templateName: "pedido_despachado",
+      language: "es",
+      components: [
+        {
+          type: "body",
+          parameters: [
+            { type: "text", text: "Laura" },
+            { type: "text", text: "1234" },
+            { type: "text", text: "240012345678" },
+          ],
+        },
+      ],
+    });
+    const salientes = await db.select().from(messages).where(eq(messages.direction, "out"));
+    expect(salientes.map((m) => m.body)).toEqual(["Hola Laura, tu pedido en luladev #1234 ya salió. Guía: 240012345678."]);
+  });
+
+  it("despachado con la plantilla rechazada deja nota con la guía", async () => {
+    vi.mocked(sendTemplate).mockResolvedValueOnce({
+      error: { code: 132001, message: "Template does not exist", type: "unknown" },
+    });
+    const db = await montarPagado(new Date(AHORA.getTime() - 30 * HORA));
+    expect(await atenderAvisoPedido(db, DESPACHADO)).toEqual({ status: 200 });
+    expect((await pedido(db)).dispatchedAt).not.toBeNull();
+    expect(await notas(db)).toEqual(["No se pudo avisar del despacho por WhatsApp. Guía: 240012345678 (Interrapidísimo)"]);
+  });
+
+  it("despachado sin guía marca el despacho, deja nota y no escribe al cliente", async () => {
+    const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
+    expect(await atenderAvisoPedido(db, { ...DESPACHADO, guia: undefined })).toEqual({ status: 200 });
+    expect((await pedido(db)).dispatchedAt).not.toBeNull();
+    expect(sendText).not.toHaveBeenCalled();
+    expect(await notas(db)).toEqual(["Medusa marcó el pedido #1234 como despachado sin número de guía: al cliente no se le avisó."]);
   });
 });
 

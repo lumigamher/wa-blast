@@ -55,6 +55,30 @@ describe("POST /api/webhook/tienda-pedido", () => {
     const c = JSON.stringify({ tipo: "pagado", ...AVISO });
     const r = await POST(pedir(c, firmar(c)));
     expect(r.status).toBe(404);
-    expect(atenderAvisoPedido).toHaveBeenCalledWith({}, AVISO);
+    expect(atenderAvisoPedido).toHaveBeenCalledWith({}, { tipo: "pagado", ...AVISO });
+  });
+
+  it("aviso sin tipo se toma como pagado", async () => {
+    entorno.LULA_TIENDA_WEBHOOK_SECRET = SECRETO;
+    const c = JSON.stringify(AVISO);
+    expect((await POST(pedir(c, firmar(c)))).status).toBe(200);
+    expect(atenderAvisoPedido).toHaveBeenCalledWith({}, { tipo: "pagado", ...AVISO });
+  });
+
+  it("despachado pasa la guía al handler", async () => {
+    entorno.LULA_TIENDA_WEBHOOK_SECRET = SECRETO;
+    const guia = { numero: "240012345678", url: "https://rastreo.co/1", transportadora: "Interrapidísimo" };
+    const c = JSON.stringify({ ...AVISO, tipo: "despachado", guia });
+    expect((await POST(pedir(c, firmar(c)))).status).toBe(200);
+    expect(atenderAvisoPedido).toHaveBeenCalledWith({}, { ...AVISO, tipo: "despachado", guia });
+  });
+
+  it("tipo desconocido o guía sin número responde 400", async () => {
+    entorno.LULA_TIENDA_WEBHOOK_SECRET = SECRETO;
+    const otro = JSON.stringify({ ...AVISO, tipo: "devuelto" });
+    expect((await POST(pedir(otro, firmar(otro)))).status).toBe(400);
+    const sinNumero = JSON.stringify({ ...AVISO, tipo: "despachado", guia: { numero: "" } });
+    expect((await POST(pedir(sinNumero, firmar(sinNumero)))).status).toBe(400);
+    expect(atenderAvisoPedido).not.toHaveBeenCalled();
   });
 });

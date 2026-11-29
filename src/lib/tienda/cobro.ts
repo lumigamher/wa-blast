@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { conversations, orders } from "@/lib/db/schema";
+import { env } from "@/lib/env";
 import { sendText } from "@/lib/meta/client";
 import { recipientFrom } from "@/lib/meta/recipient";
 import { getOrgSettings } from "@/lib/org/settings";
@@ -200,6 +201,8 @@ export async function prepararBolsa(
           lula_org_id: ctx.orgId,
           lula_conversacion_id: ctx.conversationId,
           lula_pedido_id: pedidoId,
+          // Desde el admin de Medusa se abre el chat de donde salió el pedido.
+          lula_conversacion_url: `${env.PUBLIC_BASE_URL ?? env.BETTER_AUTH_URL}/inbox/${ctx.conversationId}`,
         },
       });
     } catch (e) {

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { BolsaMedusa } from "./medusa-store";
-import { cop, horaColombia, textoOpcionesEnvio, textoPagoRecibido, textoResumen } from "./mensajes";
+import {
+  cop,
+  horaColombia,
+  textoDespachado,
+  textoOpcionesEnvio,
+  textoPagoRecibido,
+  textoResumen,
+} from "./mensajes";
 
 describe("mensajes deterministas", () => {
   it("cop formatea pesos con punto de miles", () => {
@@ -51,6 +58,17 @@ describe("mensajes deterministas", () => {
   it("textoPagoRecibido", () => {
     expect(textoPagoRecibido("Laura", 77700, 1234)).toBe(
       "Recibimos tu pago de $77.700, Laura. Tu pedido en luladev es el #1234 y ya lo estamos alistando.",
+    );
+  });
+
+  it("textoDespachado nombra la transportadora y la guía", () => {
+    const guia = { numero: "240012345678", url: null, transportadora: "Interrapidísimo" };
+    expect(textoDespachado(1234, guia)).toBe("Tu pedido #1234 ya salió con Interrapidísimo. Guía: 240012345678.");
+  });
+
+  it("textoDespachado con link agrega dónde seguirlo y sin transportadora no la nombra", () => {
+    expect(textoDespachado(1234, { numero: "240012345678", url: "https://rastreo.co/240012345678" })).toBe(
+      "Tu pedido #1234 ya salió. Guía: 240012345678.\nSíguelo aquí: https://rastreo.co/240012345678",
     );
   });
 });

@@ -121,7 +121,13 @@ describe("opciones_envio_tienda", () => {
     expect(store.crearBolsa).toHaveBeenCalledWith({
       email: "laura@correo.co",
       items: DATOS.items,
-      metadata: { origen: "lula", lula_org_id: "o1", lula_conversacion_id: "c1", lula_pedido_id: pedido?.id },
+      metadata: {
+        origen: "lula",
+        lula_org_id: "o1",
+        lula_conversacion_id: "c1",
+        lula_pedido_id: pedido?.id,
+        lula_conversacion_url: "http://localhost:3000/inbox/c1",
+      },
     });
     expect(store.ponerDireccion).toHaveBeenCalledWith("cart_1", {
       nombre: "Laura Gómez",

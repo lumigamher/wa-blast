@@ -1,19 +1,27 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { contacts, conversationNotes, conversations, messages, orders } from "@/lib/db/schema";
 import { sendTemplate, sendText } from "@/lib/meta/client";
 import { recipientFrom } from "@/lib/meta/recipient";
 import { getOrgSettings } from "@/lib/org/settings";
 import { recordOutboundText } from "@/lib/agent/tools/builtin/_record-outbound";
-import { cop, textoPagoRecibido } from "./mensajes";
-import { CUERPO_PEDIDO_PAGADO, PLANTILLA_PEDIDO_PAGADO } from "./plantillas";
+import { cop, type Guia, textoDespachado, textoPagoRecibido } from "./mensajes";
+import {
+  CUERPO_PEDIDO_DESPACHADO,
+  CUERPO_PEDIDO_PAGADO,
+  PLANTILLA_PEDIDO_DESPACHADO,
+  PLANTILLA_PEDIDO_PAGADO,
+} from "./plantillas";
 
-// Aviso de Medusa a Lula cuando un pedido de la tienda queda pagado.
+// Aviso de Medusa a Lula cuando un pedido de la tienda se paga, se cancela o sale.
 // Medusa manda: la org, el pedido y la conversación salen de la fila de Lula,
 // nunca del cuerpo del aviso.
 
 export type AvisoPedido = {
+  tipo: "pagado" | "cancelado" | "despachado";
+  /** Solo en "despachado", y solo si Medusa trae número de guía. */
+  guia?: Guia;
   orderId: string;
   displayId: number;
   cartId: string;
@@ -42,21 +50,32 @@ export async function atenderAvisoPedido(db: DB, aviso: AvisoPedido): Promise<{ 
 
   const [p] = await db.select().from(orders).where(eq(orders.id, pedidoId));
   if (!p || !p.medusaCartId || p.medusaCartId !== aviso.cartId) return { status: 404 };
+
+  if (aviso.tipo === "cancelado") return cancelado(db, p, aviso);
+  if (aviso.tipo === "despachado") return despachado(db, p, aviso);
+  return pagado(db, p, aviso);
+}
+
+const enlaceMedusa = (aviso: AvisoPedido) => ({
+  medusaOrderId: aviso.orderId,
+  medusaDisplayId: aviso.displayId,
+  medusaOrderUrl: `${ADMIN_PEDIDOS}/${aviso.orderId}`,
+});
+
+async function pagado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
   if (p.status === "pagado" && p.medusaOrderId === aviso.orderId) return { status: 200 };
+  // Medusa ya canceló este mismo pedido: un pagado atrasado no lo revive.
+  if (p.status === "cancelado" && p.medusaOrderId === aviso.orderId) return { status: 200 };
 
   // Update condicionado: si llegan dos avisos a la vez, solo uno gana y confirma.
   const ganados = await db
     .update(orders)
-    .set({
-      status: "pagado",
-      medusaOrderId: aviso.orderId,
-      medusaDisplayId: aviso.displayId,
-      medusaOrderUrl: `${ADMIN_PEDIDOS}/${aviso.orderId}`,
-    })
+    .set({ status: "pagado", ...enlaceMedusa(aviso) })
     .where(
       and(
         eq(orders.id, p.id),
         or(ne(orders.status, "pagado"), isNull(orders.medusaOrderId), ne(orders.medusaOrderId, aviso.orderId)),
+        or(ne(orders.status, "cancelado"), isNull(orders.medusaOrderId), ne(orders.medusaOrderId, aviso.orderId)),
       ),
     )
     .returning({ id: orders.id });
@@ -66,14 +85,107 @@ export async function atenderAvisoPedido(db: DB, aviso: AvisoPedido): Promise<{ 
   try {
     if (p.conversationId && aviso.total !== p.totalCop)
       await nota(db, p, `Medusa cobró ${cop(aviso.total)} y Lula tenía ${cop(p.totalCop)}`);
-    await confirmar(db, p, aviso);
+    await avisarAlCliente(db, p, {
+      texto: (nombre) => textoPagoRecibido(nombre, aviso.total, aviso.displayId),
+      plantilla: PLANTILLA_PEDIDO_PAGADO,
+      cuerpoPlantilla: CUERPO_PEDIDO_PAGADO,
+      params: (nombre) => [nombre, cop(aviso.total), String(aviso.displayId)],
+      notaSiFalla: NOTA_SIN_CONFIRMAR,
+    });
   } catch (e) {
     console.error("[tienda-pedido] no se pudo confirmar el pago", p.id, e);
   }
   return { status: 200 };
 }
 
-async function confirmar(db: DB, p: Pedido, aviso: AvisoPedido): Promise<void> {
+/**
+ * Medusa canceló el pedido: Lula lo pasa a cancelado y deja nota. Al cliente no se le
+ * escribe, eso lo hace una persona. Solo se cancela lo que está pendiente o pagado.
+ */
+async function cancelado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
+  const ganados = await db
+    .update(orders)
+    .set({ status: "cancelado", ...enlaceMedusa(aviso) })
+    .where(and(eq(orders.id, p.id), inArray(orders.status, ["pendiente", "pagado"])))
+    .returning({ id: orders.id });
+  if (ganados.length === 0) return { status: 200 };
+  try {
+    await nota(
+      db,
+      p,
+      `Medusa canceló el pedido #${aviso.displayId}. Al cliente no se le escribió: eso lo hace una persona.`,
+    );
+  } catch (e) {
+    console.error("[tienda-pedido] no se pudo dejar la nota de cancelación", p.id, e);
+  }
+  return { status: 200 };
+}
+
+/**
+ * Medusa despachó el pedido: Lula guarda `dispatchedAt` y la guía en `shippingQuoteJson.guia`
+ * y le avisa al cliente una sola vez. Sin número de guía solo queda la nota.
+ */
+async function despachado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
+  if (p.dispatchedAt) return { status: 200 };
+  const { guia } = aviso;
+  const envio = leerObjeto(p.shippingQuoteJson);
+  // Update condicionado sobre dispatchedAt: un aviso repetido no gana y no vuelve a escribir.
+  const ganados = await db
+    .update(orders)
+    .set({
+      dispatchedAt: new Date(),
+      ...(guia ? { shippingQuoteJson: JSON.stringify({ ...envio, guia }) } : {}),
+    })
+    .where(and(eq(orders.id, p.id), isNull(orders.dispatchedAt)))
+    .returning({ id: orders.id });
+  if (ganados.length === 0) return { status: 200 };
+
+  try {
+    if (!guia) {
+      await nota(
+        db,
+        p,
+        `Medusa marcó el pedido #${aviso.displayId} como despachado sin número de guía: al cliente no se le avisó.`,
+      );
+      return { status: 200 };
+    }
+    const con = guia.transportadora?.trim() ? ` (${guia.transportadora.trim()})` : "";
+    await avisarAlCliente(db, p, {
+      texto: () => textoDespachado(aviso.displayId, guia),
+      plantilla: PLANTILLA_PEDIDO_DESPACHADO,
+      cuerpoPlantilla: CUERPO_PEDIDO_DESPACHADO,
+      params: (nombre) => [nombre, String(aviso.displayId), guia.numero],
+      notaSiFalla: `No se pudo avisar del despacho por WhatsApp. Guía: ${guia.numero}${con}`,
+    });
+  } catch (e) {
+    console.error("[tienda-pedido] no se pudo avisar del despacho", p.id, e);
+  }
+  return { status: 200 };
+}
+
+function leerObjeto(json: string | null): Record<string, unknown> {
+  if (!json) return {};
+  try {
+    const v: unknown = JSON.parse(json);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+type AvisoCliente = {
+  /** Texto libre, dentro de la ventana de 24 h. */
+  texto: (nombre: string) => string;
+  /** Plantilla de Meta, fuera de la ventana. */
+  plantilla: string;
+  cuerpoPlantilla: string;
+  params: (nombre: string) => string[];
+  /** Nota interna si WhatsApp no deja enviar. */
+  notaSiFalla: string;
+};
+
+/** Dentro de 24 h escribe texto libre; fuera, la plantilla. Si nada sale, deja nota interna. */
+async function avisarAlCliente(db: DB, p: Pedido, a: AvisoCliente): Promise<void> {
   if (!p.conversationId) return;
   const [conv] = await db
     .select()
@@ -83,7 +195,7 @@ async function confirmar(db: DB, p: Pedido, aviso: AvisoPedido): Promise<void> {
 
   try {
     if (!conv.phone && !conv.bsuid) {
-      await nota(db, p, NOTA_SIN_CONFIRMAR);
+      await nota(db, p, a.notaSiFalla);
       return;
     }
     const nombre = await primerNombre(db, p, conv.contactId);
@@ -91,18 +203,18 @@ async function confirmar(db: DB, p: Pedido, aviso: AvisoPedido): Promise<void> {
     const to = recipientFrom(conv);
 
     if (await ventanaAbierta(db, p.orgId, conv.id)) {
-      const body = textoPagoRecibido(nombre, aviso.total, aviso.displayId);
+      const body = a.texto(nombre);
       const r = await sendText(settings, { to, body });
       const wamid = "error" in r ? null : r.wamid;
       await recordOutboundText(db, { orgId: p.orgId, conversationId: conv.id, wamid, body });
-      if (!wamid) await nota(db, p, NOTA_SIN_CONFIRMAR);
+      if (!wamid) await nota(db, p, a.notaSiFalla);
       return;
     }
 
-    const params = [nombre, cop(aviso.total), String(aviso.displayId)];
+    const params = a.params(nombre);
     const r = await sendTemplate(settings, {
       to,
-      templateName: PLANTILLA_PEDIDO_PAGADO,
+      templateName: a.plantilla,
       language: "es",
       components: [{ type: "body", parameters: params.map((text) => ({ type: "text", text })) }],
     });
@@ -112,11 +224,11 @@ async function confirmar(db: DB, p: Pedido, aviso: AvisoPedido): Promise<void> {
       conversationId: conv.id,
       wamid,
       type: "template",
-      body: CUERPO_PEDIDO_PAGADO.replace(/\{\{(\d)\}\}/g, (_, i: string) => params[Number(i) - 1] ?? ""),
+      body: a.cuerpoPlantilla.replace(/\{\{(\d)\}\}/g, (_, i: string) => params[Number(i) - 1] ?? ""),
     });
-    if (!wamid) await nota(db, p, NOTA_SIN_CONFIRMAR);
+    if (!wamid) await nota(db, p, a.notaSiFalla);
   } catch (e) {
-    await nota(db, p, NOTA_SIN_CONFIRMAR).catch(() => {});
+    await nota(db, p, a.notaSiFalla).catch(() => {});
     throw e;
   }
 }

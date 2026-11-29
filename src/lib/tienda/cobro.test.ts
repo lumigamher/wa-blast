@@ -1,8 +1,59 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
-import { orders, organization } from "@/lib/db/schema";
-import { cancelarCobrosVencidos } from "./cobro";
+import { conversations, orders, organization } from "@/lib/db/schema";
+import { type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "./medusa-store";
+import { cancelarCobrosVencidos, prepararBolsa } from "./cobro";
+
+vi.mock("./medusa-store", async (original) => ({
+  ...(await original<typeof import("./medusa-store")>()),
+  tiendaDeOrg: vi.fn(),
+}));
+
+describe("prepararBolsa", () => {
+  it("la bolsa lleva lula_conversacion_url", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await db.insert(conversations).values({
+      id: "c1",
+      orgId: "o1",
+      phone: "+573001234567",
+      lastMessageAt: new Date(),
+      unreadCount: 0,
+      createdAt: new Date(),
+    });
+    const bolsa: BolsaMedusa = { id: "cart_1", total: 0, shipping_total: 0, email: "a@b.co", items: [], metadata: null };
+    const crearBolsa = vi.fn(async () => bolsa);
+    vi.mocked(tiendaDeOrg).mockResolvedValue({
+      crearBolsa,
+      ponerDireccion: vi.fn(async () => bolsa),
+      opcionesDeEnvio: vi.fn(async () => [{ clave: "fija", nombre: "Envío local", precio: 8000, dias: null }]),
+      linkVivo: vi.fn(async () => null),
+    } as unknown as MedusaStore);
+
+    const r = await prepararBolsa(
+      { db, orgId: "o1", conversationId: "c1" },
+      {
+        items: [{ variantId: "var_a", cantidad: 1 }],
+        cliente: { nombre: "Laura Gómez", correo: "a@b.co" },
+        direccion: { linea1: "Cra 27 # 45-10", ciudad: "Bucaramanga", departamento: "Santander" },
+      },
+    );
+
+    // En pruebas BETTER_AUTH_URL es http://localhost:3000 y PUBLIC_BASE_URL no está.
+    expect(crearBolsa).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: {
+          origen: "lula",
+          lula_org_id: "o1",
+          lula_conversacion_id: "c1",
+          lula_pedido_id: r.pedidoId,
+          lula_conversacion_url: "http://localhost:3000/inbox/c1",
+        },
+      }),
+    );
+  });
+});
 
 describe("cancelarCobrosVencidos", () => {
   it("cancela solo los de la tienda vencidos hace más de 48 h", async () => {

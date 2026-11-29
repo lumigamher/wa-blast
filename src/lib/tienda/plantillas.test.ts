@@ -30,24 +30,36 @@ describe("plantillas de la tienda", () => {
   it("marca falta la que no existe en la WABA", async () => {
     graphFalso([{ name: "otra_cosa", status: "APPROVED" }]);
     const r = await estadoPlantillasTienda(creds);
-    expect(r).toEqual([{ nombre: "pedido_pagado", estado: "falta" }]);
+    expect(r).toEqual([
+      { nombre: "pedido_pagado", estado: "falta" },
+      { nombre: "pedido_despachado", estado: "falta" },
+    ]);
   });
 
   it("devuelve el estado de Meta cuando la plantilla existe", async () => {
-    graphFalso([{ name: "pedido_pagado", status: "APPROVED" }]);
+    graphFalso([
+      { name: "pedido_pagado", status: "APPROVED" },
+      { name: "pedido_despachado", status: "PENDING" },
+    ]);
     const r = await estadoPlantillasTienda(creds);
-    expect(r).toEqual([{ nombre: "pedido_pagado", estado: "APPROVED" }]);
+    expect(r).toEqual([
+      { nombre: "pedido_pagado", estado: "APPROVED" },
+      { nombre: "pedido_despachado", estado: "PENDING" },
+    ]);
   });
 
   it("crea solo las que faltan", async () => {
-    const llamadas = graphFalso([{ name: "pedido_pagado", status: "PENDING" }]);
+    const llamadas = graphFalso([
+      { name: "pedido_pagado", status: "PENDING" },
+      { name: "pedido_despachado", status: "APPROVED" },
+    ]);
     const r = await crearPlantillasFaltantes(creds);
     expect(r).toEqual({ creadas: [], errores: [] });
     expect(llamadas.some((l) => l.method === "POST")).toBe(false);
   });
 
   it("crea la que falta con cuerpo, idioma y categoría de la definición", async () => {
-    const llamadas = graphFalso([]);
+    const llamadas = graphFalso([{ name: "pedido_despachado", status: "APPROVED" }]);
     const r = await crearPlantillasFaltantes(creds);
     expect(r).toEqual({ creadas: ["pedido_pagado"], errores: [] });
     const post = llamadas.find((l) => l.method === "POST");
@@ -65,5 +77,19 @@ describe("plantillas de la tienda", () => {
     expect(r.errores).toHaveLength(PLANTILLAS_TIENDA.length);
     expect(r.errores[0].nombre).toBe("pedido_pagado");
     expect(r.errores[0].error).toContain("Cuerpo inválido");
+  });
+
+  it("pedido_despachado va con el cuerpo y el ejemplo del spec", async () => {
+    const llamadas = graphFalso([{ name: "pedido_pagado", status: "APPROVED" }]);
+    const r = await crearPlantillasFaltantes(creds);
+    expect(r).toEqual({ creadas: ["pedido_despachado"], errores: [] });
+    const cuerpo = JSON.parse(llamadas.find((l) => l.method === "POST")?.body ?? "{}");
+    expect(cuerpo.name).toBe("pedido_despachado");
+    expect(cuerpo.language).toBe("es");
+    expect(cuerpo.category).toBe("UTILITY");
+    expect(PLANTILLAS_TIENDA.find((p) => p.name === "pedido_despachado")?.body).toEqual({
+      text: "Hola {{1}}, tu pedido en luladev #{{2}} ya salió. Guía: {{3}}.",
+      example: ["Laura", "1234", "240012345678"],
+    });
   });
 });

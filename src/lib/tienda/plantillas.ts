@@ -2,7 +2,7 @@ import { MetaApiError, createTemplate, listTemplates, type GraphCreds } from "@/
 import type { CreateTemplateInput } from "@/lib/meta/types";
 
 // Plantillas de WhatsApp que necesita la tienda. Esta lista es la única fuente:
-// el aviso de pago y la sección de Configuración › Meta leen de aquí.
+// los avisos de pago y de despacho y la sección de Configuración › Meta leen de aquí.
 
 export const PLANTILLA_PEDIDO_PAGADO = "pedido_pagado";
 
@@ -10,12 +10,23 @@ export const PLANTILLA_PEDIDO_PAGADO = "pedido_pagado";
 export const CUERPO_PEDIDO_PAGADO =
   "Hola {{1}}, recibimos tu pago de {{2}}. Tu pedido en luladev es el #{{3}} y ya lo estamos alistando.";
 
+export const PLANTILLA_PEDIDO_DESPACHADO = "pedido_despachado";
+
+/** Cuerpo de `pedido_despachado`: {{1}} nombre, {{2}} número de pedido, {{3}} número de guía. */
+export const CUERPO_PEDIDO_DESPACHADO = "Hola {{1}}, tu pedido en luladev #{{2}} ya salió. Guía: {{3}}.";
+
 export const PLANTILLAS_TIENDA: CreateTemplateInput[] = [
   {
     name: PLANTILLA_PEDIDO_PAGADO,
     language: "es",
     category: "UTILITY",
     body: { text: CUERPO_PEDIDO_PAGADO, example: ["Laura", "$77.700", "1234"] },
+  },
+  {
+    name: PLANTILLA_PEDIDO_DESPACHADO,
+    language: "es",
+    category: "UTILITY",
+    body: { text: CUERPO_PEDIDO_DESPACHADO, example: ["Laura", "1234", "240012345678"] },
   },
 ];
 

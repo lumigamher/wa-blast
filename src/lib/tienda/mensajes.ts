@@ -49,3 +49,12 @@ export function textoResumen(b: BolsaMedusa, envioNombre: string, link: LinkVivo
 export function textoPagoRecibido(nombre: string, total: number, displayId: number): string {
   return `Recibimos tu pago de ${cop(total)}, ${nombre}. Tu pedido en luladev es el #${displayId} y ya lo estamos alistando.`;
 }
+
+/** Guía del envío tal como la manda Medusa (`labels[0]` del fulfillment). */
+export type Guia = { numero: string; url?: string | null; transportadora?: string | null };
+
+export function textoDespachado(displayId: number, guia: Guia): string {
+  const con = guia.transportadora?.trim() ? ` con ${guia.transportadora.trim()}` : "";
+  const texto = `Tu pedido #${displayId} ya salió${con}. Guía: ${guia.numero}.`;
+  return guia.url?.trim() ? `${texto}\nSíguelo aquí: ${guia.url.trim()}` : texto;
+}
