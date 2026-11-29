@@ -53,6 +53,17 @@ function buildOrderFlowRules(toolNames: string[]): string {
   );
 }
 
+/**
+ * Guardas del cobro en la tienda: las herramientas opciones_envio_tienda y
+ * cobrar_en_tienda mandan las cifras ellas mismas; el modelo no escribe dinero.
+ */
+const COBRO_TIENDA_RULES = `\n\n## Cobro en la tienda
+- Precios, envío y totales los envía solo la herramienta. Nunca escribas una cifra de dinero.
+- Para vender: busca el producto, pide nombre completo, correo, dirección, ciudad y departamento, y llama opciones_envio_tienda.
+- Cuando el cliente elija el envío, llama cobrar_en_tienda con la clave.
+- Si te preguntan el total, di que va en el resumen que le llegó.
+- Si quiere pagar en efectivo o por Bre-B, mándalo a luladev.com con enviar_checkout.`;
+
 export function buildSystemPrompt(config: {
   name: string;
   systemPrompt: string;
@@ -64,7 +75,13 @@ export function buildSystemPrompt(config: {
 }): string {
   let out = `Eres ${config.name}, un asistente de WhatsApp.\n\n${config.systemPrompt}\n\n${GLOBAL_RULES}`;
   if (config.toolNames?.length) {
-    out += buildOrderFlowRules(config.toolNames);
+    // Con cobro en tienda, la sección de cobro manda: el flujo de pedidos
+    // le pide al modelo informar totales y costos, y eso lo hace la herramienta.
+    if (config.toolNames.includes("cobrar_en_tienda")) {
+      out += COBRO_TIENDA_RULES;
+    } else {
+      out += buildOrderFlowRules(config.toolNames);
+    }
   }
   if (config.conversacionEnCurso) out += CONVERSACION_EN_CURSO;
   if (config.customerProfile && config.customerProfile.trim()) {

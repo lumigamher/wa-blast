@@ -45,6 +45,38 @@ describe("context", () => {
     expect(out).not.toContain("## Flujo de pedidos");
   });
 
+  it("con cobrar_en_tienda el prompt trae la sección de cobro", () => {
+    const out = buildSystemPrompt({
+      name: "Lula",
+      systemPrompt: "x",
+      toolNames: ["opciones_envio_tienda", "cobrar_en_tienda", "enviar_checkout"],
+    });
+    expect(out).toContain("## Cobro en la tienda");
+    expect(out).toContain("Nunca escribas una cifra de dinero.");
+    expect(out).toContain("llama opciones_envio_tienda");
+    expect(out).toContain("mándalo a luladev.com con enviar_checkout");
+  });
+
+  it("sin la herramienta no trae la sección de cobro", () => {
+    const out = buildSystemPrompt({
+      name: "Lula",
+      systemPrompt: "x",
+      toolNames: ["crear_pedido", "escalar_a_humano"],
+    });
+    expect(out).not.toContain("## Cobro en la tienda");
+  });
+
+  it("con cobrar_en_tienda se omite el flujo de pedidos que manda informar totales", () => {
+    const out = buildSystemPrompt({
+      name: "Lula",
+      systemPrompt: "x",
+      toolNames: ["crear_pedido", "cotizar_envio", "medios_de_pago", "cobrar_en_tienda"],
+    });
+    expect(out).toContain("## Cobro en la tienda");
+    expect(out).not.toContain("## Flujo de pedidos");
+    expect(out).not.toContain("informa el total final");
+  });
+
   it("convierte mensajes del hilo a LlmMessage (in=user, out=assistant)", () => {
     const msgs = toLlmHistory([
       { direction: "in", body: "hola" },
