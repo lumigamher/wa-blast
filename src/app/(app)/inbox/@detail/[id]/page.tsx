@@ -11,6 +11,7 @@ import {
   markConversationRead,
 } from "@/lib/inbox/store";
 import { isWindowOpen, windowHoursLeft } from "@/lib/inbox/window";
+import { MENSAJES_POR_CHAT, limiteMensajes } from "@/lib/inbox/paginacion";
 import { credsFromSettings, listTemplates } from "@/lib/meta/graph";
 import type { WhatsAppTemplate } from "@/lib/meta/types";
 import { getOrgSettings } from "@/lib/org/settings";
@@ -34,15 +35,20 @@ export const dynamic = "force-dynamic";
 
 export default async function InboxThreadPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   await requireModuleAccess("inbox");
   const { id: conversationId } = await params;
+  const sp = await searchParams;
   const { orgId } = await requireOrg();
 
-  // Get thread or 404
-  const thread = await getThread(db, orgId, conversationId);
+  // Solo los últimos mensajes: un chat de miles no se baja entero en cada
+  // refresco. "Ver mensajes anteriores" sube ?mensajes= de a MENSAJES_POR_CHAT.
+  const limite = limiteMensajes(sp.mensajes);
+  const thread = await getThread(db, orgId, conversationId, { limite });
   if (!thread) notFound();
 
   // Mark as read server-side
@@ -220,10 +226,24 @@ export default async function InboxThreadPage({
         quotes={thread.quotes}
         calls={thread.calls}
         agentTyping={agentTyping}
+        anteriores={thread.hayAnteriores ? { href: hrefAnteriores(conversationId, sp, limite) } : null}
       />
 
       <MarkReadOnOpen conversationId={conversationId} />
       <Poller />
     </div>
   );
+}
+
+function hrefAnteriores(
+  conversationId: string,
+  sp: Record<string, string | string[] | undefined>,
+  limite: number,
+): string {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(sp)) {
+    if (typeof v === "string") params.set(k, v);
+  }
+  params.set("mensajes", String(limite + MENSAJES_POR_CHAT));
+  return `/inbox/${conversationId}?${params.toString()}`;
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { displayIdentity } from "@/lib/inbox/display-identity";
-import { useEffect, useState, useTransition, useRef } from "react";
+import { useCallback, useEffect, useState, useTransition, useRef } from "react";
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { SearchIcon, Check, Bot, User } from "lucide-react";
@@ -23,6 +23,7 @@ import { LabelChips } from "@/app/(app)/inbox/_components/label-chips";
 
 import { formatRelativeTime } from "@/lib/format/relative-time";
 import { stripWhatsAppFormat } from "@/lib/format/whatsapp-render";
+import { mezclarPrimeraPagina } from "@/lib/inbox/paginacion";
 
 interface VirtualizedConversationListProps {
   conversations: Awaited<ReturnType<typeof getInboxData>>["conversations"];
@@ -30,6 +31,9 @@ interface VirtualizedConversationListProps {
   activeConvId: string | null;
   searchParams: ReturnType<typeof useSearchParams>;
   parentRef: React.RefObject<HTMLDivElement | null>;
+  hayMas: boolean;
+  cargandoMas: boolean;
+  onCargarMas: () => void;
 }
 
 function VirtualizedConversationList({
@@ -38,6 +42,9 @@ function VirtualizedConversationList({
   activeConvId,
   searchParams,
   parentRef,
+  hayMas,
+  cargandoMas,
+  onCargarMas,
 }: VirtualizedConversationListProps) {
   const rowVirtualizer = useVirtualizer({
     count: conversations.length,
@@ -51,6 +58,12 @@ function VirtualizedConversationList({
 
   const virtualItems = rowVirtualizer.getVirtualItems();
   const totalSize = rowVirtualizer.getTotalSize();
+
+  // Al acercarse al final de lo cargado, pide la página siguiente.
+  const ultimoVisible = virtualItems[virtualItems.length - 1]?.index ?? -1;
+  useEffect(() => {
+    if (hayMas && !cargandoMas && ultimoVisible >= conversations.length - 10) onCargarMas();
+  }, [ultimoVisible, conversations.length, hayMas, cargandoMas, onCargarMas]);
 
   return (
     <div ref={parentRef} className="flex-1 overflow-y-auto min-h-0">
@@ -148,6 +161,11 @@ function VirtualizedConversationList({
           );
         })}
       </div>
+      {cargandoMas && (
+        <p className="py-3 text-center text-xs text-muted-foreground" role="status">
+          Cargando más chats…
+        </p>
+      )}
     </div>
   );
 }
@@ -161,6 +179,10 @@ export function ConversationListPane() {
   const [data, setData] = useState<Awaited<ReturnType<typeof getInboxData>> | null>(null);
   const [isPending, startTransition] = useTransition();
   const [isInitial, setIsInitial] = useState(true);
+  const [cargandoMas, setCargandoMas] = useState(false);
+  // Ya se bajó más de la primera página: el refresco mezcla en vez de reemplazar.
+  const paginasExtra = useRef(false);
+  const cargandoMasRef = useRef(false);
 
   // Extract current filter params
   const q = searchParams.get("q") ?? undefined;
@@ -204,10 +226,36 @@ export function ConversationListPane() {
         agent,
         label,
       });
+      paginasExtra.current = false;
       setData(newData);
       setIsInitial(false);
     });
   }, [q, unreadOnly, status, agent, label]);
+
+  const cursor = data?.nextCursor ?? null;
+  const cargarMas = useCallback(() => {
+    if (!cursor || cargandoMasRef.current) return;
+    cargandoMasRef.current = true;
+    setCargandoMas(true);
+    getInboxData({ q, unreadOnly, status, agent, label, cursor })
+      .then((pagina) => {
+        paginasExtra.current = true;
+        setData((prev) => {
+          if (!prev) return pagina;
+          const ya = new Set(prev.conversations.map((c) => c.id));
+          return {
+            ...prev,
+            conversations: [...prev.conversations, ...pagina.conversations.filter((c) => !ya.has(c.id))],
+            nextCursor: pagina.nextCursor,
+          };
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        cargandoMasRef.current = false;
+        setCargandoMas(false);
+      });
+  }, [cursor, q, unreadOnly, status, agent, label]);
 
   // Polling effect: refresh list every 15 seconds when document is visible and online
   useEffect(() => {
@@ -221,7 +269,17 @@ export function ConversationListPane() {
             agent,
             label,
           });
-          setData(newData);
+          // Solo se vuelve a pedir la primera página; lo bajado con "cargar
+          // más" se conserva debajo, junto con su cursor.
+          setData((prev) =>
+            prev && paginasExtra.current
+              ? {
+                  ...newData,
+                  conversations: mezclarPrimeraPagina(prev.conversations, newData.conversations),
+                  nextCursor: prev.nextCursor,
+                }
+              : newData,
+          );
         });
       }
     }, 15000);
@@ -430,6 +488,9 @@ export function ConversationListPane() {
           activeConvId={activeConvId}
           searchParams={searchParams}
           parentRef={parentRef}
+          hayMas={!!data.nextCursor}
+          cargandoMas={cargandoMas}
+          onCargarMas={cargarMas}
         />
       )}
     </div>

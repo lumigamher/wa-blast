@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gt, like, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gt, like, lt, or, type SQL, sql } from "drizzle-orm";
 import { getCallsForConversation } from "@/lib/calls/store";
 import type { DB } from "@/lib/db/client";
 import {
@@ -14,6 +14,7 @@ import { shouldAdvanceStatus } from "@/lib/meta/status-rank";
 import { listNotes } from "@/lib/inbox/notes";
 import type { ParsedInbound } from "@/lib/inbox/parse-inbound";
 import { getReactionsForMessages } from "@/lib/inbox/reactions";
+import { CHATS_POR_PAGINA, type CursorBandeja } from "@/lib/inbox/paginacion";
 
 /** Choque con un índice único (p. ej. messages_org_wamid en una carrera). */
 function isUniqueViolation(e: unknown): boolean {
@@ -250,18 +251,52 @@ export type ConversationListItem = {
   agentTypingUntil: Date | null;
 };
 
+type FiltrosBandeja = {
+  q?: string;
+  unreadOnly?: boolean;
+  status?: "open" | "resolved" | "all";
+  agent?: "ia" | "humano" | "all";
+  labelId?: string;
+};
+
+/**
+ * Una página de la bandeja, de la más reciente hacia atrás. El cursor es el
+ * último chat de la página anterior (fecha + id para desempatar).
+ */
+export async function listConversationsPage(
+  db: DB,
+  orgId: string,
+  opts: FiltrosBandeja & { limit?: number; cursor?: CursorBandeja | null } = {},
+): Promise<{ items: ConversationListItem[]; nextCursor: CursorBandeja | null }> {
+  const limit = opts.limit ?? CHATS_POR_PAGINA;
+  const filas = await listConversations(db, orgId, { ...opts, limit: limit + 1 });
+  const items = filas.slice(0, limit);
+  const ultimo = items[items.length - 1];
+  return {
+    items,
+    nextCursor:
+      filas.length > limit && ultimo
+        ? { lastMessageAt: ultimo.lastMessageAt.getTime(), id: ultimo.id }
+        : null,
+  };
+}
+
 export async function listConversations(
   db: DB,
   orgId: string,
-  opts: {
-    q?: string;
-    unreadOnly?: boolean;
-    status?: "open" | "resolved" | "all";
-    agent?: "ia" | "humano" | "all";
-    labelId?: string;
-  } = {},
+  opts: FiltrosBandeja & { limit?: number; cursor?: CursorBandeja | null } = {},
 ): Promise<ConversationListItem[]> {
   const conditions: SQL<unknown>[] = [eq(conversations.orgId, orgId)];
+
+  if (opts.cursor) {
+    // last_message_at se guarda en segundos (mode "timestamp").
+    const t = new Date(opts.cursor.lastMessageAt);
+    const despues = or(
+      lt(conversations.lastMessageAt, t),
+      and(eq(conversations.lastMessageAt, t), lt(conversations.id, opts.cursor.id)),
+    );
+    if (despues) conditions.push(despues);
+  }
 
   const statusFilter = opts.status ?? "open";
   if (statusFilter === "open" || statusFilter === "resolved") {
@@ -319,10 +354,16 @@ export async function listConversations(
     .from(conversations)
     .leftJoin(contacts, eq(conversations.contactId, contacts.id))
     .where(and(...conditions))
-    .orderBy(desc(conversations.lastMessageAt));
+    .orderBy(desc(conversations.lastMessageAt), desc(conversations.id))
+    .limit(opts.limit ?? -1);
 }
 
-export async function getThread(db: DB, orgId: string, conversationId: string) {
+export async function getThread(
+  db: DB,
+  orgId: string,
+  conversationId: string,
+  opts: { limite?: number } = {},
+) {
   const conv = (
     await db
       .select()
@@ -335,11 +376,25 @@ export async function getThread(db: DB, orgId: string, conversationId: string) {
       )
   )[0];
   if (!conv) return null;
-  const msgs = await db
-    .select()
-    .from(messages)
-    .where(eq(messages.conversationId, conversationId))
-    .orderBy(messages.createdAt);
+  // Con límite se traen los últimos N (uno más, para saber si hay anteriores)
+  // y se devuelven en orden cronológico.
+  const filas = opts.limite
+    ? (
+        await db
+          .select()
+          .from(messages)
+          .where(eq(messages.conversationId, conversationId))
+          .orderBy(desc(messages.createdAt), desc(messages.id))
+          .limit(opts.limite + 1)
+      ).reverse()
+    : await db
+        .select()
+        .from(messages)
+        .where(eq(messages.conversationId, conversationId))
+        .orderBy(messages.createdAt);
+  const hayAnteriores = !!opts.limite && filas.length > opts.limite;
+  const msgs = hayAnteriores ? filas.slice(1) : filas;
+  const desde = hayAnteriores ? msgs[0]?.createdAt : undefined;
   const contact = conv.contactId
     ? (
         await db.select().from(contacts).where(eq(contacts.id, conv.contactId))
@@ -352,7 +407,9 @@ export async function getThread(db: DB, orgId: string, conversationId: string) {
     { direction: "in" | "out"; emoji: string }[]
   > = {};
   for (const [k, v] of reactions) reactionsByWamid[k] = v;
-  const notes = await listNotes(db, orgId, conversationId);
+  // Notas y llamadas de antes del primer mensaje cargado quedan con él.
+  const enVentana = <T extends { createdAt: Date }>(x: T) => !desde || x.createdAt >= desde;
+  const notes = (await listNotes(db, orgId, conversationId)).filter(enVentana);
 
   // Resolve quotes: build wamid -> message map and resolve each quote
   const msgsByWamid = new Map<string | null, (typeof msgs)[0]>();
@@ -376,11 +433,12 @@ export async function getThread(db: DB, orgId: string, conversationId: string) {
     }
   }
 
-  const callRows = await getCallsForConversation(db, orgId, conversationId);
+  const callRows = (await getCallsForConversation(db, orgId, conversationId)).filter(enVentana);
 
   return {
     conversation: conv,
     messages: msgs,
+    hayAnteriores,
     contact: contact ?? null,
     reactions: reactionsByWamid,
     notes,

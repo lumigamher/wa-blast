@@ -6,7 +6,8 @@ import { readFile } from "node:fs/promises";
 import { requireOrg } from "@/lib/auth/session";
 import { checkSubscriptionGate } from "@/lib/billing/gate";
 import { db } from "@/lib/db/client";
-import { getLastInboundWamid, getThread, markConversationRead, recordOutboundMessage, setConversationStatus, listConversations, } from "@/lib/inbox/store";
+import { getLastInboundWamid, getThread, markConversationRead, recordOutboundMessage, setConversationStatus, listConversations, listConversationsPage, } from "@/lib/inbox/store";
+import type { CursorBandeja } from "@/lib/inbox/paginacion";
 import { upsertReaction } from "@/lib/inbox/reactions";
 import { isWindowOpen } from "@/lib/inbox/window";
 import { markRead, sendMedia, sendReaction, sendTemplate, sendText, uploadMedia } from "@/lib/meta/client";
@@ -540,8 +541,11 @@ export async function getInboxData(params: {
   status?: string;
   agent?: string;
   label?: string;
+  /** Último chat ya cargado: trae la página siguiente. */
+  cursor?: CursorBandeja | null;
 }): Promise<{
   conversations: (Conversation & { labels: Label[] })[];
+  nextCursor: CursorBandeja | null;
   allLabels: Label[];
   agentEnabled: boolean;
 }> {
@@ -551,7 +555,8 @@ export async function getInboxData(params: {
   const agentConfig = await getAgentConfig(db, orgId);
   const allLabels = await listLabels(db, orgId);
 
-  const conversations = await listConversations(db, orgId, {
+  const { items: conversations, nextCursor } = await listConversationsPage(db, orgId, {
+    cursor: params.cursor ?? null,
     q: params.q ?? undefined,
     unreadOnly: params.unreadOnly === "true",
     status: (params.status as "open" | "resolved" | "all" | undefined) ?? undefined,
@@ -570,6 +575,7 @@ export async function getInboxData(params: {
       ...c,
       labels: labelMap[c.id] ?? [],
     })),
+    nextCursor,
     allLabels,
     agentEnabled: agentConfig.enabled,
   };

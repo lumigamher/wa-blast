@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { useEffect, useRef, useState } from "react";
 import { Bot } from "lucide-react";
 import { messages as messagesSchema } from "@/lib/db/schema";
@@ -54,6 +56,7 @@ export function ThreadAndComposer({
   quotes = {},
   calls = [],
   agentTyping = false,
+  anteriores = null,
 }: {
   conversationId: string;
   messages: Message[];
@@ -66,17 +69,33 @@ export function ThreadAndComposer({
   quotes?: Record<string, { label: string; direction: "in" | "out" }>;
   calls?: Call[];
   agentTyping?: boolean;
+  /** Hay mensajes más viejos sin cargar: enlace para traer otro tanto. */
+  anteriores?: { href: string } | null;
 }) {
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  // Baja al final solo cuando llega algo nuevo abajo; al traer mensajes
+  // anteriores (crece arriba) se queda donde estaba.
+  const ultimoId = messages[messages.length - 1]?.id;
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages.length, notes.length, calls.length]);
+  }, [ultimoId, notes.length, calls.length]);
 
   return (
     <>
       <div className="flex-1 overflow-y-auto p-4">
+        {anteriores && (
+          <div className="mb-3 text-center">
+            <Link
+              href={anteriores.href}
+              scroll={false}
+              className="inline-block rounded-full border px-3 py-1 text-xs text-muted-foreground hover:bg-muted"
+            >
+              Ver mensajes anteriores
+            </Link>
+          </div>
+        )}
         <Thread messages={messages} onReplyTo={setReplyTo} reactions={reactions} notes={notes} quotes={quotes} calls={calls} />
         {agentTyping && (
           <div className="flex items-center gap-2 px-1 py-2 text-xs text-muted-foreground">
