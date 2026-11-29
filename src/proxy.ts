@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
+import { safeNext } from "@/lib/auth/next-url";
 
-const PUBLIC_PATHS = ["/login", "/signup", "/verify", "/reset-password", "/api/auth", "/api/webhook", "/api/cron", "/media", "/shots"];
+const PUBLIC_PATHS = ["/login", "/signup", "/verify", "/reset-password", "/api/auth", "/api/webhook", "/api/cron", "/media", "/shots", "/pago-recibido"];
 
 export function isPublicPath(pathname: string): boolean {
   if (pathname === "/") return true;
@@ -21,7 +22,10 @@ export function proxy(req: NextRequest) {
   const cookie = getSessionCookie(req);
   if (!cookie) {
     const url = req.nextUrl.clone();
+    // Conserva a dónde iba (p. ej. /aceptar-invitacion/<id>) para volver tras el login.
+    const next = safeNext(pathname + req.nextUrl.search);
     url.pathname = "/login";
+    url.search = next && pathname !== "/panel" ? `?next=${encodeURIComponent(next)}` : "";
     return NextResponse.redirect(url);
   }
 

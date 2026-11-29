@@ -6,6 +6,11 @@ const nextConfig: NextConfig = {
   // provoca 500 ("client reference manifest does not exist") durante todo el build.
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  experimental: {
+    // Los adjuntos del inbox viajan en base64 por server action (~33 % más
+    // pesado): el límite por defecto de 1 MB los rechazaba casi todos.
+    serverActions: { bodySizeLimit: "25mb" },
+  },
   images: {
     formats: ["image/avif", "image/webp"],
     minimumCacheTTL: 2678400,

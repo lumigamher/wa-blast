@@ -72,6 +72,28 @@ export const contacts = sqliteTable(
   }),
 );
 
+/**
+ * Registro de bajas (opt-out) que sobrevive al borrado del contacto. Evita que un
+ * contacto dado de baja vuelva a recibir marketing si se borra y se reimporta.
+ */
+export const optoutRegistry = sqliteTable(
+  "optout_registry",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Teléfono en E.164 (+57...). */
+    phone: text("phone"),
+    bsuid: text("bsuid"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => ({
+    orgPhoneUnique: uniqueIndex("optout_registry_org_phone_unique").on(t.orgId, t.phone),
+    orgBsuidUnique: uniqueIndex("optout_registry_org_bsuid_unique").on(t.orgId, t.bsuid),
+  }),
+);
+
 export const tags = sqliteTable(
   "tags",
   {
@@ -134,6 +156,8 @@ export const campaigns = sqliteTable(
     scheduledAt: integer("scheduled_at", { mode: "timestamp" }),
     status: text("status").notNull().default("draft"),
     statusChangedAt: integer("status_changed_at", { mode: "timestamp" }),
+    /** Motivo legible cuando la campaña se detuvo sola (freno de emergencia, sin suscripción). */
+    statusReason: text("status_reason"),
     total: integer("total").notNull().default(0),
     sent: integer("sent").notNull().default(0),
     delivered: integer("delivered").notNull().default(0),

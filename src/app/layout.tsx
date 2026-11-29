@@ -25,7 +25,7 @@ const instrumentSerif = Instrument_Serif({
 
 export const metadata: Metadata = {
   title: "Lula — WhatsApp para vender más",
-  description: "Plataforma de envíos masivos de WhatsApp",
+  description: "WhatsApp para vender: bandeja, agente con IA, pedidos y campañas",
 };
 
 export default function RootLayout({

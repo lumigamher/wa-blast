@@ -26,7 +26,7 @@ After=network.target
 [Service]
 Type=oneshot
 EnvironmentFile=$DIR/.env.local
-ExecStart=/usr/bin/curl -fsS "http://127.0.0.1:$PORT/api/cron/run-scheduled?secret=\\\${CRON_SECRET}"
+ExecStart=/usr/bin/curl -fsS -H "Authorization: Bearer \\\${CRON_SECRET}" "http://127.0.0.1:$PORT/api/cron/run-scheduled"
 UNIT
 
 cat > /etc/systemd/system/wa-blast-cron.timer <<UNIT

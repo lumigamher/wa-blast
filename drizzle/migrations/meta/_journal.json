@@ -316,6 +316,13 @@
       "when": 1795928645134,
       "tag": "0044_known_blizzard",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1795960081185,
+      "tag": "0045_spotty_magdalene",
+      "breakpoints": true
     }
   ]
 }
