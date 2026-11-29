@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { cobrar, enviarAlCliente, juntarItems, prepararBolsa, reenviarLinkVivo } from "@/lib/tienda/cobro";
-import { ErrorTienda } from "@/lib/tienda/medusa-store";
+import { ErrorTienda, FallaTienda } from "@/lib/tienda/medusa-store";
 import { textoOpcionesEnvio } from "@/lib/tienda/mensajes";
 import type { AgentTool, ToolResult } from "../types";
 
@@ -23,10 +23,18 @@ const schema = z.object({
 
 const NOTA = "El resumen y el link ya le llegaron al cliente. No repitas cifras ni el link.";
 
-/** Errores de la tienda tal cual; cualquier otro, a una persona. */
+const ESCALAR =
+  "La tienda tuvo un problema técnico. No le des detalles al cliente: dile que una persona lo va a revisar y llama escalar_a_humano.";
+
+/**
+ * Lo que se le puede decir al cliente y las instrucciones para el modelo pasan tal cual.
+ * Una falla técnica (rutas, códigos HTTP, errores de WhatsApp) se queda en el log y al
+ * modelo solo le llega que escale.
+ */
 export function errorDeTienda(e: unknown): ToolResult {
-  if (e instanceof ErrorTienda) return { ok: false, error: e.message };
-  return { ok: false, error: "La tienda no respondió. Escala a una persona." };
+  if (e instanceof ErrorTienda && !(e instanceof FallaTienda)) return { ok: false, error: e.message };
+  console.error("[tienda] falla técnica:", e instanceof Error ? e.message : String(e));
+  return { ok: false, error: ESCALAR };
 }
 
 export const opcionesEnvioTienda: AgentTool = {

@@ -4,7 +4,7 @@ import { makeTestDb } from "@/lib/db/test-db";
 import { conversations, messages, organization, organizationSettings, orders } from "@/lib/db/schema";
 import { encrypt } from "@/lib/crypto/encrypt";
 import { sendText } from "@/lib/meta/client";
-import { ErrorTienda, type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "@/lib/tienda/medusa-store";
+import { ErrorTienda, FallaTienda, type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "@/lib/tienda/medusa-store";
 import { textoOpcionesEnvio, textoResumen } from "@/lib/tienda/mensajes";
 import { cobrar, huella } from "@/lib/tienda/cobro";
 import { opcionesEnvioTienda } from "./opciones-envio-tienda";
@@ -40,6 +40,9 @@ const DATOS = {
   cliente: { nombre: "Laura Gómez", correo: "laura@correo.co" },
   direccion: { linea1: "Cra 27 # 45-10", linea2: "Apto 301", ciudad: "Bucaramanga", departamento: "Santander" },
 };
+
+const ESCALAR =
+  "La tienda tuvo un problema técnico. No le des detalles al cliente: dile que una persona lo va a revisar y llama escalar_a_humano.";
 
 const VENCE = new Date("2026-11-28T20:45:00.000Z"); // 3:45 p. m. en Bogotá
 const LINK = { url: "https://pagos.efipay.co/link/abc", vence: VENCE, monto: 77700 };
@@ -280,14 +283,29 @@ describe("opciones_envio_tienda", () => {
 
   it("si Medusa falla al crear la bolsa no queda pedido a medias", async () => {
     const { db, store, ctx } = await montar();
-    store.crearBolsa.mockRejectedValue(new ErrorTienda("La tienda respondió 500 en POST /carts.", false));
+    store.crearBolsa.mockRejectedValue(new FallaTienda("La tienda respondió 500 en POST /carts."));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const r = await opcionesEnvioTienda.run(DATOS, ctx);
 
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.error).toBe("La tienda respondió 500 en POST /carts.");
+    // El detalle técnico se queda en el log: al modelo solo le llega que escale.
+    expect(r.error).toBe(ESCALAR);
+    expect(r.error).not.toContain("500");
+    expect(log.mock.calls.flat().join(" ")).toContain("La tienda respondió 500 en POST /carts.");
+    log.mockRestore();
     expect(await db.select().from(orders)).toHaveLength(0);
+  });
+
+  it("una instrucción para el modelo pasa tal cual", async () => {
+    const { ctx, store } = await montar();
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    store.linkVivo.mockResolvedValue(LINK);
+    const r = await opcionesEnvioTienda.run({ ...DATOS, items: [{ variantId: "var_a", cantidad: 3 }] }, ctx);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("link de pago vivo");
   });
 
   it("ciudad sin envío responde el error para el cliente", async () => {
@@ -303,10 +321,12 @@ describe("opciones_envio_tienda", () => {
   it("un error que no es de la tienda pide escalar", async () => {
     const { store, ctx } = await montar();
     store.crearBolsa.mockRejectedValue(new TypeError("fetch failed"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const r = await opcionesEnvioTienda.run(DATOS, ctx);
 
-    expect(r).toEqual({ ok: false, error: "La tienda no respondió. Escala a una persona." });
+    expect(r).toEqual({ ok: false, error: ESCALAR });
+    log.mockRestore();
   });
 
   it("el pago ya cobrado se dice tal cual y no crea nada", async () => {

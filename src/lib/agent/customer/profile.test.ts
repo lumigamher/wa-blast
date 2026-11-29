@@ -105,4 +105,46 @@ describe("buildCustomerProfile", () => {
 
     expect(await buildCustomerProfile(db, "o1", "cv2")).toBe("");
   });
+
+  it("lee la dirección de un cobro de la tienda (linea1 y linea2)", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db
+      .insert(conversations)
+      .values({
+        id: "cv1",
+        orgId: "o1",
+        phone: "57300",
+        status: "open",
+        unreadCount: 0,
+        lastMessageAt: new Date(),
+        createdAt: new Date(),
+        contactId: "c1",
+      })
+      .onConflictDoNothing();
+    await db.insert(orders).values({
+      id: "ord_TIENDA1",
+      orgId: "o1",
+      contactId: "c1",
+      itemsJson: "[]",
+      totalCop: 77700,
+      status: "pendiente",
+      paymentMethod: "efipay_tienda",
+      shippingAddressJson: JSON.stringify({
+        linea1: "Cra 27 # 45-10",
+        linea2: "Apto 301",
+        ciudad: "Bucaramanga",
+        departamento: "Santander",
+        nombre: "Laura Gómez",
+        correo: "laura@correo.co",
+        huella: "abc",
+      }),
+      createdAt: new Date(),
+    });
+
+    const ficha = await buildCustomerProfile(db, "o1", "cv1");
+    expect(ficha).toContain("Cra 27 # 45-10 Apto 301, Bucaramanga");
+    expect(ficha).not.toContain("abc");
+  });
 });
+

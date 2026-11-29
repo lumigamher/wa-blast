@@ -47,6 +47,17 @@ export class ErrorTienda extends Error {
   }
 }
 
+/**
+ * Falla técnica (la tienda caída, un 4xx/5xx, una respuesta ilegible). El detalle es para el
+ * log: al modelo solo le llega que escale a una persona.
+ */
+export class FallaTienda extends ErrorTienda {
+  constructor(msg: string) {
+    super(msg, false);
+    this.name = "FallaTienda";
+  }
+}
+
 export type MedusaStore = {
   crearBolsa(i: {
     email: string;
@@ -112,13 +123,13 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
         signal: AbortSignal.timeout(TOPE_MS),
       });
     } catch {
-      throw new ErrorTienda("La tienda no respondió a tiempo.", false);
+      throw new FallaTienda("La tienda no respondió a tiempo.");
     }
-    if (!res.ok) throw new ErrorTienda(`La tienda respondió ${res.status} en ${metodo} ${ruta}.`, false);
+    if (!res.ok) throw new FallaTienda(`La tienda respondió ${res.status} en ${metodo} ${ruta}.`);
     try {
       return (await res.json()) as R;
     } catch {
-      throw new ErrorTienda("La tienda respondió algo ilegible.", false);
+      throw new FallaTienda("La tienda respondió algo ilegible.");
     }
   }
 
@@ -126,7 +137,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     if (region) return region;
     const { regions } = await medusa<{ regions: { id: string }[] }>("/regions");
     const id = regions?.[0]?.id;
-    if (!id) throw new ErrorTienda("La tienda no tiene región configurada.", false);
+    if (!id) throw new FallaTienda("La tienda no tiene región configurada.");
     region = id;
     return id;
   }
@@ -235,9 +246,9 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
         signal: AbortSignal.timeout(TOPE_CIERRE_MS),
       });
     } catch {
-      throw new ErrorTienda("La tienda no respondió a tiempo.", false);
+      throw new FallaTienda("La tienda no respondió a tiempo.");
     }
-    if (res.status >= 500) throw new ErrorTienda(`La tienda respondió ${res.status} en POST ${ruta}.`, false);
+    if (res.status >= 500) throw new FallaTienda(`La tienda respondió ${res.status} en POST ${ruta}.`);
     if (!res.ok) return;
     const fin = (await res.json().catch(() => null)) as { type?: string } | null;
     if (fin?.type === "order") throw new ErrorTienda(PAGO_SIN_CERRAR, true);
@@ -376,7 +387,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
       );
       const sesion = res.payment_collection.payment_sessions?.find((s) => s.provider_id === EFIPAY);
       const link = sesion && aLink(sesion);
-      if (!link) throw new ErrorTienda("Efipay no devolvió el link de pago.", false);
+      if (!link) throw new FallaTienda("Efipay no devolvió el link de pago.");
       sinCobro.delete(cartId);
       return link;
     },

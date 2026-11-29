@@ -102,7 +102,9 @@ export async function buildCustomerProfile(
     if (!o.shippingAddressJson) continue;
     try {
       const a = JSON.parse(o.shippingAddressJson) as Record<string, string>;
-      const t = [a.direccion, a.ciudad].filter(Boolean).join(", ");
+      // Los cobros de la tienda guardan la calle en linea1/linea2, no en direccion.
+      const calle = a.direccion || [a.linea1, a.linea2].filter(Boolean).join(" ");
+      const t = [calle, a.ciudad].filter(Boolean).join(", ");
       if (t && !addrs.includes(t)) addrs.push(t);
     } catch {}
   }

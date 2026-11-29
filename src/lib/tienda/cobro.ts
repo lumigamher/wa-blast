@@ -8,7 +8,7 @@ import { recipientFrom } from "@/lib/meta/recipient";
 import { getOrgSettings } from "@/lib/org/settings";
 import type { ToolContext } from "@/lib/agent/tools/types";
 import { recordOutboundText } from "@/lib/agent/tools/builtin/_record-outbound";
-import { type BolsaMedusa, ErrorTienda, type LinkVivo, type MedusaStore, type OpcionCompra, tiendaDeOrg } from "./medusa-store";
+import { type BolsaMedusa, ErrorTienda, FallaTienda, type LinkVivo, type MedusaStore, type OpcionCompra, tiendaDeOrg } from "./medusa-store";
 import { horaColombia, textoResumen } from "./mensajes";
 
 // Orquesta el cobro en la tienda Medusa. Ninguna cifra viene del modelo:
@@ -78,7 +78,7 @@ async function conversacion(ctx: ToolContext) {
     .select()
     .from(conversations)
     .where(and(eq(conversations.id, ctx.conversationId), eq(conversations.orgId, ctx.orgId)));
-  if (!conv) throw new ErrorTienda("No encontré la conversación.", false);
+  if (!conv) throw new FallaTienda("No encontré la conversación.");
   return conv;
 }
 
@@ -92,7 +92,7 @@ function celularColombiano(phone: string | null): string {
 
 async function tienda(ctx: ToolContext): Promise<MedusaStore> {
   const store = await tiendaDeOrg(ctx.db, ctx.orgId);
-  if (!store) throw new ErrorTienda("Esta cuenta no tiene la tienda Medusa conectada.", false);
+  if (!store) throw new FallaTienda("Esta cuenta no tiene la tienda Medusa conectada.");
   return store;
 }
 
@@ -149,10 +149,10 @@ async function siguienteNumero(ctx: ToolContext): Promise<number> {
 /** Manda un texto al cliente y lo deja en la bandeja. Si Meta falla, lanza. */
 export async function enviarAlCliente(ctx: ToolContext, texto: string): Promise<void> {
   const conv = await conversacion(ctx);
-  if (!conv.phone && !conv.bsuid) throw new ErrorTienda("La conversación no tiene a quién escribirle.", false);
+  if (!conv.phone && !conv.bsuid) throw new FallaTienda("La conversación no tiene a quién escribirle.");
   const settings = await getOrgSettings(ctx.db, ctx.orgId);
   const r = await sendText(settings, { to: recipientFrom(conv), body: texto });
-  if ("error" in r) throw new ErrorTienda(`WhatsApp no dejó enviar el mensaje: ${r.error.message}`, false);
+  if ("error" in r) throw new FallaTienda(`WhatsApp no dejó enviar el mensaje: ${r.error.message}`);
   await recordOutboundText(ctx.db, {
     orgId: ctx.orgId,
     conversationId: ctx.conversationId,
