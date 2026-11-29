@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { conversations, orders } from "@/lib/db/schema";
 import { env } from "@/lib/env";
@@ -96,7 +96,11 @@ async function tienda(ctx: ToolContext): Promise<MedusaStore> {
   return store;
 }
 
-async function pedidoPendiente(ctx: ToolContext): Promise<Pedido | null> {
+/**
+ * El pedido de la tienda en curso: tiene bolsa, Medusa aún no lo cerró y no está cancelado.
+ * El tablero puede pasarlo a confirmado, pagado o devolverlo a nuevo: sigue siendo el mismo cobro.
+ */
+export async function pedidoActivo(ctx: ToolContext): Promise<Pedido | null> {
   const [p] = await ctx.db
     .select()
     .from(orders)
@@ -104,13 +108,34 @@ async function pedidoPendiente(ctx: ToolContext): Promise<Pedido | null> {
       and(
         eq(orders.orgId, ctx.orgId),
         eq(orders.conversationId, ctx.conversationId),
-        eq(orders.status, "pendiente"),
         isNotNull(orders.medusaCartId),
+        isNull(orders.medusaOrderId),
+        ne(orders.status, "cancelado"),
       ),
     )
     .orderBy(desc(orders.createdAt))
     .limit(1);
   return p ?? null;
+}
+
+/**
+ * Pedidos de la conversación con un link que todavía podría pagarse, en cualquier estado
+ * (el tablero pudo cancelarlo o marcarlo pagado): mientras uno viva no se abre otro cobro.
+ */
+async function conLinkPorVencer(ctx: ToolContext): Promise<Pedido[]> {
+  return ctx.db
+    .select()
+    .from(orders)
+    .where(
+      and(
+        eq(orders.orgId, ctx.orgId),
+        eq(orders.conversationId, ctx.conversationId),
+        isNotNull(orders.medusaCartId),
+        isNull(orders.medusaOrderId),
+        gt(orders.linkPagoVenceAt, new Date()),
+      ),
+    )
+    .orderBy(desc(orders.createdAt));
 }
 
 async function siguienteNumero(ctx: ToolContext): Promise<number> {
@@ -153,15 +178,18 @@ export async function prepararBolsa(
   const items = juntarItems(d.items);
   const firma = huella(d);
 
-  const previo = await pedidoPendiente(ctx);
-  // Antes de tocar la bolsa: cambiarla borra las sesiones de pago y dejaría un link vivo huérfano.
-  if (previo?.medusaCartId) {
-    const vivo = await store.linkVivo(previo.medusaCartId);
+  const previo = await pedidoActivo(ctx);
+  // Antes de tocar o crear una bolsa: cambiarla borra las sesiones de pago y dejaría un link
+  // vivo huérfano, y otra bolsa sería otra forma de cobrar lo mismo.
+  const revisar = [...(previo ? [previo] : []), ...(await conLinkPorVencer(ctx)).filter((p) => p.id !== previo?.id)];
+  for (const p of revisar) {
+    if (!p.medusaCartId) continue;
+    const vivo = await store.linkVivo(p.medusaCartId);
     if (vivo) {
-      const guardada = leer<DireccionGuardada>(previo.shippingAddressJson);
+      const guardada = leer<DireccionGuardada>(p.shippingAddressJson);
       return {
         tipo: "link-vivo",
-        pedidoId: previo.id,
+        pedidoId: p.id,
         venceA: horaColombia(vivo.vence),
         mismaBolsa: guardada?.huella === firma,
       };
@@ -240,7 +268,15 @@ export async function prepararBolsa(
   return { tipo: "opciones", pedidoId, opciones };
 }
 
-async function pedidoDeTienda(ctx: ToolContext, pedidoId: string): Promise<Pedido & { medusaCartId: string }> {
+/**
+ * El pedido de la tienda de esta conversación que Medusa aún no cerró. `activo`: además no
+ * está cancelado (para cobrar); sin eso solo se reenvía un link que todavía vive.
+ */
+async function pedidoDeTienda(
+  ctx: ToolContext,
+  pedidoId: string,
+  activo = true,
+): Promise<Pedido & { medusaCartId: string }> {
   const [p] = await ctx.db
     .select()
     .from(orders)
@@ -251,7 +287,7 @@ async function pedidoDeTienda(ctx: ToolContext, pedidoId: string): Promise<Pedid
         eq(orders.conversationId, ctx.conversationId),
       ),
     );
-  if (!p?.medusaCartId || p.status !== "pendiente")
+  if (!p?.medusaCartId || p.medusaOrderId || (activo && p.status === "cancelado"))
     throw new ErrorTienda("No hay un pedido de la tienda pendiente en esta conversación.", false);
   return { ...p, medusaCartId: p.medusaCartId };
 }
@@ -270,7 +306,7 @@ async function reenviar(ctx: ToolContext, store: MedusaStore, p: Pedido & { medu
 
 /** Si el pedido tiene link vivo, le reenvía al cliente ese resumen. */
 export async function reenviarLinkVivo(ctx: ToolContext, pedidoId: string): Promise<{ venceA: string }> {
-  const p = await pedidoDeTienda(ctx, pedidoId);
+  const p = await pedidoDeTienda(ctx, pedidoId, false);
   const store = await tienda(ctx);
   const vivo = await store.linkVivo(p.medusaCartId);
   if (!vivo) throw new ErrorTienda("El link de pago acaba de vencer. Vuelve a llamar opciones_envio_tienda.", false);
@@ -329,6 +365,15 @@ export async function cobrar(ctx: ToolContext, pedidoId: string, opcion?: number
     if (opcion !== undefined && pedida !== guardado?.clave) return { ...r, linkPrevioCon: guardado?.nombre ?? "Envío" };
     return r;
   }
+  // Otro pedido de la conversación (cancelado o marcado en el tablero) con link vivo: ese manda.
+  for (const otro of await conLinkPorVencer(ctx)) {
+    if (otro.id === p.id || !otro.medusaCartId) continue;
+    const suyo = await store.linkVivo(otro.medusaCartId);
+    if (suyo) {
+      const r = await reenviar(ctx, store, { ...otro, medusaCartId: otro.medusaCartId }, suyo);
+      return { ...r, linkPrevioCon: leer<EnvioGuardado>(otro.shippingQuoteJson)?.nombre ?? "Envío" };
+    }
+  }
 
   const elegida = opcionElegida(guardado, opcion);
   const dir = leer<DireccionGuardada>(p.shippingAddressJson);
@@ -375,8 +420,9 @@ export async function cobrar(ctx: ToolContext, pedidoId: string, opcion?: number
 const HORAS_GRACIA_COBRO = 48;
 
 /**
- * Cancela los pedidos de la tienda que siguen pendientes y cuyo link de pago
- * venció hace más de 48 h. Los que no tienen vencimiento no se tocan.
+ * Cancela los pedidos de la tienda sin pedido de Medusa, pendientes o confirmados en el
+ * tablero, cuyo link de pago venció hace más de 48 h. Los que no tienen vencimiento, los
+ * que Medusa ya cerró y los marcados pagados no se tocan.
  * Devuelve cuántos canceló.
  */
 export async function cancelarCobrosVencidos(db: DB, ahora = new Date()): Promise<number> {
@@ -386,7 +432,8 @@ export async function cancelarCobrosVencidos(db: DB, ahora = new Date()): Promis
     .set({ status: "cancelado" })
     .where(
       and(
-        eq(orders.status, "pendiente"),
+        inArray(orders.status, ["pendiente", "confirmado"]),
+        isNull(orders.medusaOrderId),
         eq(orders.paymentMethod, METODO),
         isNotNull(orders.linkPagoVenceAt),
         lt(orders.linkPagoVenceAt, limite),

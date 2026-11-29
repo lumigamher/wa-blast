@@ -356,4 +356,40 @@ describe("opciones_envio_tienda", () => {
     expect(store.aplicarEnvio).toHaveBeenCalledTimes(1);
     expect(store.crearLink).toHaveBeenCalledTimes(1);
   });
+
+  it("un link vivo en un pedido que el tablero movió (pagado a mano o cancelado) se reenvía, no se crea otra bolsa", async () => {
+    for (const status of ["confirmado", "pagado", "nuevo-cancelado"] as const) {
+      const { db, store, ctx } = await montar();
+      store.opcionesDeEnvio.mockResolvedValue([OPCIONES[1]]);
+      await opcionesEnvioTienda.run(DATOS, ctx); // cobra de una: queda link vivo
+      await db.update(orders).set({ status: status === "nuevo-cancelado" ? "cancelado" : status });
+      vi.clearAllMocks();
+      store.linkVivo.mockResolvedValue(LINK);
+
+      const r = await opcionesEnvioTienda.run(DATOS, ctx);
+
+      expect(r.ok, status).toBe(true);
+      expect(r.ok && r.data).toMatchObject({ enviado: true, venceA: "3:45 p. m." });
+      expect(store.crearBolsa).not.toHaveBeenCalled();
+      expect(store.crearLink).not.toHaveBeenCalled();
+      expect(await db.select().from(orders)).toHaveLength(1);
+      vi.clearAllMocks();
+    }
+  });
+
+  it("un pedido que ya tiene pedido de Medusa no se reutiliza: la compra nueva va en otra bolsa", async () => {
+    const { db, store, ctx } = await montar();
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    await db.update(orders).set({ medusaOrderId: "order_1", status: "pagado" });
+    vi.clearAllMocks();
+    store.crearBolsa.mockResolvedValue({ ...BOLSA, id: "cart_2" });
+
+    const r = await opcionesEnvioTienda.run(DATOS, ctx);
+
+    expect(r.ok).toBe(true);
+    expect(store.crearBolsa).toHaveBeenCalledTimes(1);
+    expect(store.cambiarItems).not.toHaveBeenCalled();
+    expect(await db.select().from(orders)).toHaveLength(2);
+  });
 });
+

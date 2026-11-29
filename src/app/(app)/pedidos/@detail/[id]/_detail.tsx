@@ -45,6 +45,7 @@ export function OrderDetail({
   dispatched,
   totalCop,
   paymentMethod,
+  medusaOrderId,
   comprobanteMediaId,
   contactName,
   phone,
@@ -61,6 +62,7 @@ export function OrderDetail({
   dispatched: boolean;
   totalCop: number;
   paymentMethod: string | null;
+  medusaOrderId: string | null;
   comprobanteMediaId: string | null;
   contactName: string | null;
   phone: string | null;
@@ -109,8 +111,11 @@ export function OrderDetail({
     toast.success("Dirección copiada");
   };
 
+  // Un cobro de la tienda no se confirma ni se marca pagado a mano: lo marca el pago de Medusa.
+  const esperaPagoTienda = paymentMethod === "efipay_tienda" && !medusaOrderId;
+
   // CTA primario según el siguiente paso del flujo
-  const primary = cancelled
+  const primary = cancelled || (esperaPagoTienda && !dispatched && (status === "pendiente" || status === "confirmado"))
     ? null
     : !dispatched && status === "pendiente"
       ? { label: "Confirmar pedido", icon: CheckIcon, run: () => changeStatus("confirmado", "Pedido confirmado") }
@@ -310,7 +315,12 @@ export function OrderDetail({
             {primary.label}
           </Button>
         )}
-        {!primary && !cancelled && (
+        {!primary && !cancelled && esperaPagoTienda && !dispatched && status !== "pagado" && (
+          <p className="rounded-md border py-2 text-center text-sm text-muted-foreground">
+            Esperando el pago del link de la tienda
+          </p>
+        )}
+        {!primary && !cancelled && !(esperaPagoTienda && !dispatched && status !== "pagado") && (
           <div className="flex items-center justify-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 py-2 text-sm font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-400">
             <CheckIcon className="size-4" /> Pedido completado
           </div>

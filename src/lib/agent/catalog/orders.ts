@@ -19,6 +19,8 @@ export type OrderListItem = {
   shippingBarrio: string | null;
   shippingQuoteCop: number | null;
   paymentMethod: string | null;
+  /** Pedido de Medusa: en los cobros de la tienda, solo existe cuando el pago llegó. */
+  medusaOrderId: string | null;
   items: { nombre: string; cantidad: number }[];
 };
 
@@ -214,6 +216,7 @@ export async function listOrders(
       shippingQuoteJson: orders.shippingQuoteJson,
       itemsJson: orders.itemsJson,
       paymentMethod: orders.paymentMethod,
+      medusaOrderId: orders.medusaOrderId,
       phone: conversations.phone,
       contactName: contacts.name,
     })
@@ -236,6 +239,7 @@ export async function listOrders(
     shippingBarrio: parseShippingBarrio(r.shippingAddressJson),
     shippingQuoteCop: parseQuotePrice(r.shippingQuoteJson),
     paymentMethod: r.paymentMethod,
+    medusaOrderId: r.medusaOrderId,
     items: parseItemsSummary(r.itemsJson),
   }));
 }

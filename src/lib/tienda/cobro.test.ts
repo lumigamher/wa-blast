@@ -78,3 +78,26 @@ describe("cancelarCobrosVencidos", () => {
     expect(await estado("sinVence")).toBe("pendiente");
   });
 });
+
+describe("cancelarCobrosVencidos con el tablero de por medio", () => {
+  it("cancela también los confirmados sin pedido de Medusa y nunca toca uno con pedido o pagado", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    const ahora = new Date("2026-12-10T12:00:00.000Z");
+    const vence = new Date(ahora.getTime() - 49 * 3_600_000);
+    const base = { orgId: "o1", createdAt: ahora, paymentMethod: "efipay_tienda", linkPagoVenceAt: vence };
+    await db.insert(orders).values([
+      { ...base, id: "confirmado", status: "confirmado" },
+      { ...base, id: "conPedido", status: "pendiente", medusaOrderId: "order_1" },
+      { ...base, id: "pagadoTablero", status: "pagado" },
+    ]);
+
+    expect(await cancelarCobrosVencidos(db, ahora)).toBe(1);
+
+    const estado = async (id: string) => (await db.select().from(orders).where(eq(orders.id, id)))[0].status;
+    expect(await estado("confirmado")).toBe("cancelado");
+    expect(await estado("conPedido")).toBe("pendiente");
+    expect(await estado("pagadoTablero")).toBe("pagado");
+  });
+});
+

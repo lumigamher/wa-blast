@@ -39,6 +39,7 @@ export default async function PedidoPage({ params }: { params: Promise<{ id: str
       dispatched={!!order.dispatchedAt}
       totalCop={order.totalCop}
       paymentMethod={order.paymentMethod}
+      medusaOrderId={order.medusaOrderId}
       comprobanteMediaId={order.comprobanteMediaId}
       contactName={order.contactName}
       phone={order.phone}

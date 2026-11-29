@@ -42,8 +42,13 @@ function formatCop(n: number): string {
   return `$${n.toLocaleString("es-CO")}`;
 }
 
-/** Acción primaria de siguiente paso para un pedido, según su columna. */
-function nextStep(col: BoardColumnKey): { label: string; icon: typeof CheckIcon } | null {
+/**
+ * Acción primaria de siguiente paso para un pedido, según su columna. Un cobro de la tienda
+ * no se confirma ni se marca pagado a mano: lo marca el pago de Medusa.
+ */
+function nextStep(col: BoardColumnKey, order: OrderListItem): { label: string; icon: typeof CheckIcon } | null {
+  const esperaPagoTienda = order.paymentMethod === "efipay_tienda" && !order.medusaOrderId;
+  if (esperaPagoTienda && (col === "nuevos" || col === "confirmados")) return null;
   if (col === "nuevos") return { label: "Confirmar", icon: CheckIcon };
   if (col === "confirmados") return { label: "Marcar pagado", icon: CreditCardIcon };
   if (col === "pagados") return { label: "Despachar", icon: TruckIcon };
@@ -74,7 +79,7 @@ function OrderCard({
   const mins = minutesSince(order.createdAt);
   const urgent = column === "nuevos" && mins >= 10;
   const critical = column === "nuevos" && mins >= 20;
-  const step = nextStep(column);
+  const step = nextStep(column, order);
   const itemsSummary = order.items
     .map((i) => `${i.cantidad}× ${i.nombre}`)
     .join(" · ");

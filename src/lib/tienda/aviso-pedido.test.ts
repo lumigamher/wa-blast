@@ -240,6 +240,14 @@ describe("atenderAvisoPedido: cancelado y despachado", () => {
     expect(await db.select().from(messages).where(eq(messages.direction, "out"))).toHaveLength(0);
   });
 
+  it("cancelado también cancela un pedido que el tablero pasó a confirmado", async () => {
+    const db = await montar(new Date(AHORA.getTime() - 2 * HORA));
+    await db.update(orders).set({ status: "confirmado" }).where(eq(orders.id, "p1"));
+    await atenderAvisoPedido(db, CANCELADO);
+    expect((await pedido(db)).status).toBe("cancelado");
+    expect(await notas(db)).toHaveLength(1);
+  });
+
   it("cancelado repetido deja una sola nota", async () => {
     const db = await montarPagado(new Date(AHORA.getTime() - 2 * HORA));
     await atenderAvisoPedido(db, CANCELADO);

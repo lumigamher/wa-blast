@@ -269,4 +269,57 @@ describe("cobrar_en_tienda", () => {
       body: textoResumen(BOLSA, "interrapidisimo", LINK),
     });
   });
+
+  it("encuentra el pedido aunque el tablero lo haya pasado a confirmado", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    await preparar();
+    await db.update(orders).set({ status: "confirmado" });
+
+    const r = await cobrarEnTienda.run({ opcion: 2 }, ctx);
+
+    expect(r.ok).toBe(true);
+    expect(store.crearLink).toHaveBeenCalledTimes(1);
+  });
+
+  it("no cobra sobre un pedido que ya tiene pedido de Medusa ni sobre uno cancelado", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    await preparar();
+    await db.update(orders).set({ medusaOrderId: "order_1", status: "pagado" });
+    expect((await cobrarEnTienda.run({ opcion: 2 }, ctx)).ok).toBe(false);
+    await db.update(orders).set({ medusaOrderId: null, status: "cancelado" });
+    expect((await cobrarEnTienda.run({ opcion: 2 }, ctx)).ok).toBe(false);
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
+
+  it("si otro pedido de la conversación (cancelado en el tablero) tiene link vivo, reenvía ese y no cobra", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    await preparar();
+    await cobrarEnTienda.run({ opcion: 2 }, ctx);
+    const [viejo] = await db.select().from(orders);
+    await db.update(orders).set({ status: "cancelado" });
+    // Un pedido nuevo con su propia bolsa, sin link todavía.
+    await db.insert(orders).values({
+      id: "nuevo",
+      orgId: "o1",
+      conversationId: "c1",
+      medusaCartId: "cart_2",
+      status: "pendiente",
+      paymentMethod: "efipay_tienda",
+      totalCop: 0,
+      shippingAddressJson: viejo?.shippingAddressJson ?? null,
+      shippingQuoteJson: JSON.stringify({ opciones: OPCIONES.map(({ clave, nombre }) => ({ clave, nombre })) }),
+      createdAt: new Date(Date.now() + 1000),
+    });
+    store.linkVivo.mockImplementation(async (cartId: string) => (cartId === "cart_1" ? LINK : null));
+    store.crearLink.mockClear();
+    store.aplicarEnvio.mockClear();
+
+    const r = await cobrarEnTienda.run({ opcion: 1 }, ctx);
+
+    expect(r.ok).toBe(true);
+    expect(r.ok && (r.data as { nota: string }).nota).toContain("ya tenía un link");
+    expect(store.aplicarEnvio).not.toHaveBeenCalled();
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
 });
+

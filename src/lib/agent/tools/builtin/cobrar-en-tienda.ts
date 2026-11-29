@@ -1,7 +1,5 @@
-import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
-import { orders } from "@/lib/db/schema";
-import { cobrar } from "@/lib/tienda/cobro";
+import { cobrar, pedidoActivo } from "@/lib/tienda/cobro";
 import type { AgentTool } from "../types";
 import { errorDeTienda } from "./opciones-envio-tienda";
 
@@ -34,20 +32,8 @@ export const cobrarEnTienda: AgentTool = {
       return { ok: false, error: "opcion tiene que ser el número de la opción de envío que eligió el cliente." };
     const { opcion } = parsed.data;
     try {
-      // El pedido es el último pendiente de la conversación que ya tiene bolsa en Medusa.
-      const [pedido] = await ctx.db
-        .select({ id: orders.id })
-        .from(orders)
-        .where(
-          and(
-            eq(orders.orgId, ctx.orgId),
-            eq(orders.conversationId, ctx.conversationId),
-            eq(orders.status, "pendiente"),
-            isNotNull(orders.medusaCartId),
-          ),
-        )
-        .orderBy(desc(orders.createdAt))
-        .limit(1);
+      // El pedido en curso de la conversación, aunque el tablero lo haya movido de estado.
+      const pedido = await pedidoActivo(ctx);
       if (!pedido)
         return { ok: false, error: "No hay un pedido pendiente de la tienda. Llama opciones_envio_tienda primero." };
       const { venceA, linkPrevioCon } = await cobrar(ctx, pedido.id, opcion);

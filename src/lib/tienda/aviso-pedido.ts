@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { contacts, conversationNotes, conversations, messages, orders } from "@/lib/db/schema";
 import { sendTemplate, sendText } from "@/lib/meta/client";
@@ -100,13 +100,13 @@ async function pagado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 
 
 /**
  * Medusa canceló el pedido: Lula lo pasa a cancelado y deja nota. Al cliente no se le
- * escribe, eso lo hace una persona. Solo se cancela lo que está pendiente o pagado.
+ * escribe, eso lo hace una persona. Se cancela en cualquier estado del tablero que no sea cancelado.
  */
 async function cancelado(db: DB, p: Pedido, aviso: AvisoPedido): Promise<{ status: 200 }> {
   const ganados = await db
     .update(orders)
     .set({ status: "cancelado", ...enlaceMedusa(aviso) })
-    .where(and(eq(orders.id, p.id), inArray(orders.status, ["pendiente", "pagado"])))
+    .where(and(eq(orders.id, p.id), ne(orders.status, "cancelado")))
     .returning({ id: orders.id });
   if (ganados.length === 0) return { status: 200 };
   try {
