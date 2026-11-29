@@ -656,9 +656,19 @@ export const orders = sqliteTable(
     shippingAddressJson: text("shipping_address_json"),
     shippingQuoteJson: text("shipping_quote_json"),
     dispatchedAt: integer("dispatched_at", { mode: "timestamp" }),
+    // Cobro en la tienda Medusa: carrito, pedido y link de pago de Efipay.
+    medusaCartId: text("medusa_cart_id"),
+    medusaOrderId: text("medusa_order_id"),
+    medusaDisplayId: integer("medusa_display_id"),
+    medusaOrderUrl: text("medusa_order_url"),
+    linkPagoUrl: text("link_pago_url"),
+    linkPagoVenceAt: integer("link_pago_vence_at", { mode: "timestamp" }),
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
   },
-  (t) => ({ orgIdx: index("orders_org_idx").on(t.orgId, t.createdAt) }),
+  (t) => ({
+    orgIdx: index("orders_org_idx").on(t.orgId, t.createdAt),
+    medusaCartIdx: index("orders_medusa_cart_idx").on(t.medusaCartId),
+  }),
 );
 
 export const productVariants = sqliteTable(
