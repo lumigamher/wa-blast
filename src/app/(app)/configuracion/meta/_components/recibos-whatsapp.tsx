@@ -44,7 +44,7 @@ export function RecibosWhatsapp({ initial }: { initial: Recibos }) {
             Marcar como leído
           </label>
           <p id="readReceipts-help" className="text-xs text-muted-foreground">
-            El cliente ve las palomitas azules cuando el agente o el equipo leen su mensaje. El contador de no leídos de la bandeja funciona igual.
+            El cliente ve las palomitas azules cuando el agente lee su mensaje. Si la conversación está con el equipo (escalada o con la IA apagada), se marcan cuando alguien responde, no al abrir el chat. El contador de no leídos de la bandeja funciona igual.
           </p>
         </div>
       </div>

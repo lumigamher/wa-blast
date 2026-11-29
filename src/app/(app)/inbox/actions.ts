@@ -6,11 +6,11 @@ import { readFile } from "node:fs/promises";
 import { requireOrg } from "@/lib/auth/session";
 import { checkSubscriptionGate } from "@/lib/billing/gate";
 import { db } from "@/lib/db/client";
-import { getLastInboundWamid, getThread, markConversationRead, recordOutboundMessage, setConversationStatus, listConversations, listConversationsPage, } from "@/lib/inbox/store";
+import { getThread, markConversationRead, recordOutboundMessage, setConversationStatus, listConversations, listConversationsPage, } from "@/lib/inbox/store";
 import type { CursorBandeja } from "@/lib/inbox/paginacion";
 import { upsertReaction } from "@/lib/inbox/reactions";
 import { isWindowOpen } from "@/lib/inbox/window";
-import { markRead, sendMedia, sendReaction, sendTemplate, sendText, uploadMedia } from "@/lib/meta/client";
+import { sendMedia, sendReaction, sendTemplate, sendText, uploadMedia } from "@/lib/meta/client";
 import { recipientFrom } from "@/lib/meta/recipient";
 import { getOrgSettings } from "@/lib/org/settings";
 import { getMediaAsset, saveMediaAsset } from "@/lib/media/store";
@@ -20,7 +20,7 @@ import { addSticker, listStickers } from "@/lib/inbox/stickers";
 import { listTemplates, credsFromSettings } from "@/lib/meta/graph";
 import { pauseAgent, setAgentPaused } from "@/lib/agent/pause";
 import { getAgentConfig } from "@/lib/agent/config";
-import { metaReadRequest } from "@/lib/agent/read-receipt";
+import { leidoAlAbrirChat, leidoTrasRespuestaDelEquipo } from "@/lib/inbox/leido";
 import { createLabel, deleteLabel, setConversationLabels, listLabels, labelsByConversation } from "@/lib/inbox/labels";
 import type { ButtonSpec } from "@/lib/meta/types";
 
@@ -71,6 +71,8 @@ export async function sendMessageAction(
 
   // Pause AI agent on human handoff
   await pauseAgent(db, conversationId);
+  // El equipo respondió: ahora sí el cliente ve sus mensajes como leídos.
+  await leidoTrasRespuestaDelEquipo(db, orgId, conversationId);
 
   revalidatePath(`/inbox/${conversationId}`);
   return { ok: true };
@@ -174,6 +176,8 @@ export async function sendTemplateToConversationAction(
 
   // Pause AI agent on human handoff
   await pauseAgent(db, conversationId);
+  // El equipo respondió: ahora sí el cliente ve sus mensajes como leídos.
+  await leidoTrasRespuestaDelEquipo(db, orgId, conversationId);
 
   revalidatePath(`/inbox/${conversationId}`);
   return { ok: true };
@@ -181,22 +185,11 @@ export async function sendTemplateToConversationAction(
 
 export async function markReadAction(conversationId: string): Promise<void> {
   const { orgId } = await requireOrg();
+  // Leído interno (contador de la bandeja del equipo): siempre.
   await markConversationRead(db, orgId, conversationId);
-
-  // Lo de arriba es el leído interno (contador de la bandeja del equipo) y va
-  // siempre. Lo de abajo es el recibo que ve el cliente en WhatsApp: solo si la
-  // org lo tiene prendido en Configuración › Meta. Best-effort.
-  try {
-    const req = metaReadRequest(await getAgentConfig(db, orgId), { wantTyping: true });
-    if (!req) return;
-    const settings = await getOrgSettings(db, orgId);
-    const wamid = await getLastInboundWamid(db, orgId, conversationId);
-    if (wamid) {
-      await markRead(settings, { wamid, typing: req.typing });
-    }
-  } catch {
-    // Ignore errors from Meta call; local mark as read already succeeded
-  }
+  // Recibo que ve el cliente en WhatsApp: solo si la conversación la lleva el
+  // agente y la org tiene prendido «Marcar como leído» (Configuración › Meta).
+  await leidoAlAbrirChat(db, orgId, conversationId);
 }
 
 export async function sendMediaAction(
@@ -266,6 +259,8 @@ export async function sendMediaAction(
 
   // Pause AI agent on human handoff
   await pauseAgent(db, conversationId);
+  // El equipo respondió: ahora sí el cliente ve sus mensajes como leídos.
+  await leidoTrasRespuestaDelEquipo(db, orgId, conversationId);
 
   revalidatePath(`/inbox/${conversationId}`);
   return { ok: true };
@@ -362,6 +357,8 @@ export async function sendVoiceAction(
 
   // Pause AI agent on human handoff
   await pauseAgent(db, conversationId);
+  // El equipo respondió: ahora sí el cliente ve sus mensajes como leídos.
+  await leidoTrasRespuestaDelEquipo(db, orgId, conversationId);
 
   revalidatePath(`/inbox/${conversationId}`);
   return { ok: true };
@@ -438,6 +435,8 @@ export async function sendStickerAction(conversationId: string, input: { sticker
 
   // Pause AI agent on human handoff
   await pauseAgent(db, conversationId);
+  // El equipo respondió: ahora sí el cliente ve sus mensajes como leídos.
+  await leidoTrasRespuestaDelEquipo(db, orgId, conversationId);
 
   revalidatePath(`/inbox/${conversationId}`);
   return { ok: true };
