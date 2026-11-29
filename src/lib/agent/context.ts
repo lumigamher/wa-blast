@@ -60,6 +60,7 @@ function buildOrderFlowRules(toolNames: string[]): string {
 const COBRO_TIENDA_RULES = `\n\n## Cobro en la tienda
 - Precios, envío y totales los envía solo la herramienta. Nunca escribas una cifra de dinero.
 - Para vender: busca el producto, pide nombre completo, correo, dirección, ciudad y departamento, y llama opciones_envio_tienda.
+- Si la ficha del cliente ya trae nombre, correo o dirección, confírmalos en una línea en vez de pedirlos de nuevo.
 - Cuando el cliente elija el envío, llama cobrar_en_tienda con la clave.
 - Si te preguntan el total, di que va en el resumen que le llegó.
 - Si quiere pagar en efectivo o por Bre-B, mándalo a luladev.com con enviar_checkout.`;

@@ -54,6 +54,9 @@ describe("context", () => {
     expect(out).toContain("## Cobro en la tienda");
     expect(out).toContain("Nunca escribas una cifra de dinero.");
     expect(out).toContain("llama opciones_envio_tienda");
+    expect(out).toContain(
+      "- Si la ficha del cliente ya trae nombre, correo o dirección, confírmalos en una línea en vez de pedirlos de nuevo.",
+    );
     expect(out).toContain("mándalo a luladev.com con enviar_checkout");
   });
 
