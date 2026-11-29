@@ -145,10 +145,35 @@ describe("linkVivo", () => {
   });
 });
 
+describe("sesión ya cobrada", () => {
+  const conSesion = (o: Record<string, unknown>) =>
+    falso(() => ({ json: { cart: { payment_collection: { payment_sessions: [sesion(o)] } } } }));
+  const vencida = { data: { url: "u", vence: new Date(Date.now() - 1000).toISOString() } };
+
+  it("linkVivo con sesión efipay authorized vencida lanza ErrorTienda paraCliente", async () => {
+    const err = await makeMedusaStore(cfg, conSesion({ status: "authorized", ...vencida }).fetchImpl)
+      .linkVivo("cart_1")
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ErrorTienda);
+    expect(err.paraCliente).toBe(true);
+    expect(err.message).toContain("No pagues otra vez");
+  });
+
+  it("crearLink no abre otro cobro si hay una sesión captured", async () => {
+    const { llamadas, fetchImpl } = conSesion({ status: "captured", ...vencida });
+    const err = await makeMedusaStore(cfg, fetchImpl)
+      .crearLink("cart_1", { nombre: "L", correo: "l@x.co", celular: "3001234567" })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ErrorTienda);
+    expect(llamadas.some((l) => l.metodo === "POST")).toBe(false);
+  });
+});
+
 describe("crearLink", () => {
   it("devuelve url, vence y monto de la sesión efipay", async () => {
     const vence = futuro();
     const { llamadas, fetchImpl } = falso((l) => {
+      if (l.metodo === "GET" && l.url.includes("/store/carts/cart_1")) return { json: { cart: {} } };
       if (l.url.endsWith("/store/payment-collections")) return { json: { payment_collection: { id: "pc_1" } } };
       if (l.url.endsWith("/payment-collections/pc_1/payment-sessions"))
         return { json: { payment_collection: { payment_sessions: [sesion({ data: { url: "https://pay/y", vence } })] } } };
@@ -158,8 +183,9 @@ describe("crearLink", () => {
     expect(r.url).toBe("https://pay/y");
     expect(r.vence.toISOString()).toBe(vence);
     expect(r.monto).toBe(77700);
-    expect(llamadas[0]?.body).toEqual({ cart_id: "cart_1" });
-    expect(llamadas[1]?.body).toEqual({
+    const posts = llamadas.filter((l) => l.metodo === "POST");
+    expect(posts[0]?.body).toEqual({ cart_id: "cart_1" });
+    expect(posts[1]?.body).toEqual({
       provider_id: "pp_efipay_efipay",
       data: { cart_id: "cart_1", cliente: { nombre: "Laura", correo: "l@x.co", celular: "3001234567" } },
     });

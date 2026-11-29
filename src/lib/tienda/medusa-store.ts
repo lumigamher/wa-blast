@@ -64,6 +64,7 @@ const EFIPAY = "pp_efipay_efipay";
 const FIJA = "fija";
 const T = "t:";
 const TOPE_MS = 10_000;
+const COBRADA = ["authorized", "captured"];
 const ESTADOS_VIVOS = ["pending", "authorized", "captured", "requires_more"];
 
 type OpcionMedusa = {
@@ -194,6 +195,21 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
   const vivaEfipay = (s: SesionMedusa) =>
     s.provider_id === EFIPAY && ESTADOS_VIVOS.includes(s.status ?? "") && aLink(s) !== null;
 
+  /** Sesiones de pago de la bolsa; si una Efipay ya está cobrada, se frena sin importar `vence`. */
+  async function sesiones(cartId: string): Promise<SesionMedusa[]> {
+    const { cart } = await medusa<{
+      cart: { payment_collection?: { payment_sessions?: SesionMedusa[] | null } | null };
+    }>(`/carts/${cartId}?fields=*payment_collection.payment_sessions`);
+    const lista = cart.payment_collection?.payment_sessions ?? [];
+    // Cobrada sin pedido: abrir otro cobro borraría la sesión pagada y el cliente pagaría dos veces.
+    if (lista.some((s) => s.provider_id === EFIPAY && COBRADA.includes(s.status ?? "")))
+      throw new ErrorTienda(
+        "Tu pago ya llegó, pero el pedido no se alcanzó a cerrar. No pagues otra vez: lo estamos revisando y te escribimos.",
+        true,
+      );
+    return lista;
+  }
+
   return {
     async crearBolsa({ email, items, metadata }) {
       const { cart } = await medusa<{ cart: BolsaMedusa }>("/carts", "POST", {
@@ -288,6 +304,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     },
 
     async crearLink(cartId, cliente) {
+      await sesiones(cartId);
       const { payment_collection: pc } = await medusa<{ payment_collection: { id: string } }>(
         "/payment-collections",
         "POST",
@@ -305,10 +322,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     },
 
     async linkVivo(cartId) {
-      const { cart } = await medusa<{
-        cart: { payment_collection?: { payment_sessions?: SesionMedusa[] | null } | null };
-      }>(`/carts/${cartId}?fields=*payment_collection.payment_sessions`);
-      const s = cart.payment_collection?.payment_sessions?.find(vivaEfipay);
+      const s = (await sesiones(cartId)).find(vivaEfipay);
       return s ? aLink(s) : null;
     },
 
