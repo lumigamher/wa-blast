@@ -5,7 +5,9 @@ import { errorDeTienda } from "./opciones-envio-tienda";
 
 // Solo el número de la opción que eligió el cliente: el modelo no tiene dónde poner un precio.
 // Las claves internas no llegan al turno siguiente (el historial solo trae los mensajes), el número sí.
-const schema = z.object({ opcion: z.coerce.number().int().optional() });
+// Vacío o null es "sin número" (z.coerce los volvería 0, una opción que no existe).
+const sinNumero = (v: unknown) => (v === null || (typeof v === "string" && v.trim() === "") ? undefined : v);
+const schema = z.object({ opcion: z.preprocess(sinNumero, z.coerce.number().int().optional()) });
 
 const NOTA = "El resumen y el link ya le llegaron al cliente. No repitas cifras ni el link.";
 

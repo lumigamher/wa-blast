@@ -321,5 +321,19 @@ describe("cobrar_en_tienda", () => {
     expect(store.aplicarEnvio).not.toHaveBeenCalled();
     expect(store.crearLink).not.toHaveBeenCalled();
   });
+
+  it("opcion vacía o null cuenta como sin número, no como opción 0", async () => {
+    const { store, ctx, preparar } = await montar();
+    await preparar();
+    for (const opcion of ["", null, "  "]) {
+      const r = await cobrarEnTienda.run({ opcion }, ctx);
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.error).toContain("Falta el número");
+      expect(r.error).not.toContain("opción 0");
+    }
+    expect(await cobrarEnTienda.run({ opcion: "2" }, ctx)).toMatchObject({ ok: true });
+    expect(store.aplicarEnvio).toHaveBeenCalledWith("cart_1", "t:interrapidisimo", "Bucaramanga");
+  });
 });
 

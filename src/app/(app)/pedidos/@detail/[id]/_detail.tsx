@@ -264,7 +264,7 @@ export function OrderDetail({
                 href={medusaOrderUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label={`Ver el pedido${medusaDisplayId != null ? ` #${medusaDisplayId}` : ""} en Medusa (se abre en otra pestaña)`}
+                aria-label={`Ver en Medusa${medusaDisplayId != null ? ` #${medusaDisplayId}` : ""} (se abre en otra pestaña)`}
                 className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 <ExternalLinkIcon className="size-3.5" aria-hidden="true" />

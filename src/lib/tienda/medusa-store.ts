@@ -251,7 +251,9 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     if (res.status >= 500) throw new FallaTienda(`La tienda respondió ${res.status} en POST ${ruta}.`);
     if (!res.ok) return;
     const fin = (await res.json().catch(() => null)) as { type?: string } | null;
-    if (fin?.type === "order") throw new ErrorTienda(PAGO_SIN_CERRAR, true);
+    // Sin saber si salió el pedido no se toca la bolsa: podría borrar un pago que ya llegó.
+    if (!fin || typeof fin !== "object") throw new FallaTienda(`La tienda respondió algo ilegible en POST ${ruta}.`);
+    if (fin.type === "order") throw new ErrorTienda(PAGO_SIN_CERRAR, true);
   }
 
   // Bolsas sin cobro de Efipay que esta instancia ya conoce: no se vuelve a preguntar.
@@ -364,7 +366,8 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
           final = (await medusa<{ cart: BolsaMedusa }>(`/carts/${cartId}/shipping-methods`, "POST", cuerpo)).cart;
         } catch (e) {
           // Ya no llega allá, o Envia no contestó: que vuelva a elegir.
-          if (elegida && e instanceof ErrorTienda) throw otraVez();
+          // Una falla técnica (tienda caída, 5xx) no es culpa de la transportadora: se escala.
+          if (elegida && e instanceof ErrorTienda && !(e instanceof FallaTienda)) throw otraVez();
           throw e;
         }
       }

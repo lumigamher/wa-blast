@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ErrorTienda, makeMedusaStore } from "./medusa-store";
+import { ErrorTienda, FallaTienda, makeMedusaStore } from "./medusa-store";
 
 type Llamada = { metodo: string; url: string; headers: Record<string, string>; body: unknown };
 type Ruta = (l: Llamada) => { status?: number; json?: unknown } | undefined;
@@ -292,3 +292,34 @@ describe("antes de tocar una bolsa con cobro de Efipay", () => {
     expect(llamadas.some((l) => l.url.includes("payment_sessions"))).toBe(true);
   });
 });
+
+describe("fallas técnicas que no se disfrazan", () => {
+  it("cerrar con un 200 ilegible es una falla técnica y no toca la bolsa", async () => {
+    const { llamadas, fetchImpl } = falso((l) => {
+      if (l.url.includes("payment_sessions"))
+        return { json: { cart: { payment_collection: { payment_sessions: [sesion({})] } } } };
+      return undefined;
+    });
+    const raro = (async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/complete") ? new Response("<html>", { status: 200 }) : fetchImpl(url, init)) as unknown as typeof fetch;
+    const err = await makeMedusaStore(cfg, raro)
+      .ponerDireccion("cart_1", { nombre: "L", correo: "l@x.co", linea1: "C 1", ciudad: "Cali", departamento: "Valle", celular10: "3001234567" })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(FallaTienda);
+    expect(llamadas.some((l) => l.metodo === "POST" && l.url.endsWith("/carts/cart_1"))).toBe(false);
+  });
+
+  it("aplicarEnvio con la tienda caída escala en vez de pedir elegir otra vez", async () => {
+    const { fetchImpl } = falso((l) => {
+      if (l.url.includes("/store/shipping-options")) return { json: { shipping_options: [opcion("so_t", "transportadora", null)] } };
+      if (l.url.endsWith("/perfiles")) return { json: { perfiles: ["sp1"] } };
+      if (l.url.includes("payment_sessions")) return { json: { cart: {} } };
+      if (l.url.endsWith("/shipping-methods")) return { status: 500, json: {} };
+      return undefined;
+    });
+    const err = await makeMedusaStore(cfg, fetchImpl).aplicarEnvio("cart_1", "t:Servientrega", "Medellín").catch((e) => e);
+    expect(err).toBeInstanceOf(FallaTienda);
+    expect(err.paraCliente).toBe(false);
+  });
+});
+
