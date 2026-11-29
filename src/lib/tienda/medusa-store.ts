@@ -64,6 +64,12 @@ const EFIPAY = "pp_efipay_efipay";
 const FIJA = "fija";
 const T = "t:";
 const TOPE_MS = 10_000;
+/** Cerrar la bolsa autoriza el pago con Efipay: tarda más que una llamada normal (igual que la tienda). */
+const TOPE_CIERRE_MS = 45_000;
+
+/** El dinero llegó pero no hay pedido en Lula: nunca se abre otro cobro. */
+export const PAGO_SIN_CERRAR =
+  "Tu pago ya llegó, pero el pedido no se alcanzó a cerrar. No pagues otra vez: lo estamos revisando y te escribimos.";
 const COBRADA = ["authorized", "captured"];
 const ESTADOS_VIVOS = ["pending", "authorized", "captured", "requires_more"];
 
@@ -195,19 +201,62 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
   const vivaEfipay = (s: SesionMedusa) =>
     s.provider_id === EFIPAY && ESTADOS_VIVOS.includes(s.status ?? "") && aLink(s) !== null;
 
-  /** Sesiones de pago de la bolsa; si una Efipay ya está cobrada, se frena sin importar `vence`. */
-  async function sesiones(cartId: string): Promise<SesionMedusa[]> {
+  async function listaSesiones(cartId: string): Promise<SesionMedusa[]> {
     const { cart } = await medusa<{
       cart: { payment_collection?: { payment_sessions?: SesionMedusa[] | null } | null };
     }>(`/carts/${cartId}?fields=*payment_collection.payment_sessions`);
-    const lista = cart.payment_collection?.payment_sessions ?? [];
-    // Cobrada sin pedido: abrir otro cobro borraría la sesión pagada y el cliente pagaría dos veces.
+    return cart.payment_collection?.payment_sessions ?? [];
+  }
+
+  /** Cobrada sin pedido: abrir otro cobro borraría la sesión pagada y el cliente pagaría dos veces. */
+  function frenarSiCobrada(lista: SesionMedusa[]): SesionMedusa[] {
     if (lista.some((s) => s.provider_id === EFIPAY && COBRADA.includes(s.status ?? "")))
-      throw new ErrorTienda(
-        "Tu pago ya llegó, pero el pedido no se alcanzó a cerrar. No pagues otra vez: lo estamos revisando y te escribimos.",
-        true,
-      );
+      throw new ErrorTienda(PAGO_SIN_CERRAR, true);
     return lista;
+  }
+
+  /** Sesiones de pago de la bolsa; si una Efipay ya está cobrada, se frena sin importar `vence`. */
+  const sesiones = async (cartId: string) => frenarSiCobrada(await listaSesiones(cartId));
+
+  /**
+   * Como `cerrar()` de la tienda: POST /carts/:id/complete. Si sale el pedido, el pago llegó
+   * (el webhook lo marca pagado) y la bolsa no se toca. Si Medusa devuelve la bolsa o un
+   * rechazo 4xx, el pago no pasó y se sigue. Si la tienda falla, no se arriesga.
+   */
+  async function cerrar(cartId: string): Promise<void> {
+    const ruta = `/carts/${cartId}/complete`;
+    let res: Response;
+    try {
+      res = await fetchImpl(`${base}/store${ruta}`, {
+        method: "POST",
+        headers: { "x-publishable-api-key": cfg.publishableKey },
+        signal: AbortSignal.timeout(TOPE_CIERRE_MS),
+      });
+    } catch {
+      throw new ErrorTienda("La tienda no respondió a tiempo.", false);
+    }
+    if (res.status >= 500) throw new ErrorTienda(`La tienda respondió ${res.status} en POST ${ruta}.`, false);
+    if (!res.ok) return;
+    const fin = (await res.json().catch(() => null)) as { type?: string } | null;
+    if (fin?.type === "order") throw new ErrorTienda(PAGO_SIN_CERRAR, true);
+  }
+
+  // Bolsas sin cobro de Efipay que esta instancia ya conoce: no se vuelve a preguntar.
+  const sinCobro = new Set<string>();
+
+  /**
+   * Antes de cambiar una bolsa: cambiarla borra sus sesiones de pago. Si tiene una de Efipay,
+   * primero se intenta cerrar, por si ese link ya se pagó y Medusa aún no lo sabe.
+   */
+  async function antesDeTocar(cartId: string): Promise<void> {
+    if (sinCobro.has(cartId)) return;
+    const lista = await listaSesiones(cartId);
+    if (!lista.some((s) => s.provider_id === EFIPAY)) {
+      sinCobro.add(cartId);
+      return;
+    }
+    await cerrar(cartId);
+    frenarSiCobrada(lista);
   }
 
   return {
@@ -218,10 +267,12 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
         items: items.map((i) => ({ variant_id: i.variantId, quantity: i.cantidad })),
         metadata,
       });
+      sinCobro.add(cart.id);
       return bolsa(cart);
     },
 
     async cambiarItems(cartId, items) {
+      await antesDeTocar(cartId);
       const { cart } = await medusa<{ cart: { items?: Item[] } }>(`/carts/${cartId}`);
       const actuales = cart.items ?? [];
       const quiere = new Map(items.map((i) => [i.variantId, i.cantidad]));
@@ -238,6 +289,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     },
 
     async ponerDireccion(cartId, d) {
+      await antesDeTocar(cartId);
       const [nombre = "", ...apellidos] = d.nombre.trim().split(/\s+/);
       const direccion = {
         first_name: nombre,
@@ -279,6 +331,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     },
 
     async aplicarEnvio(cartId, clave, ciudad) {
+      await antesDeTocar(cartId);
       const { fijas, transportadora } = await envios(cartId, ciudad);
       const elegida = clave.startsWith(T) ? clave.slice(T.length) : null;
       const otraVez = () =>
@@ -304,7 +357,9 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
     },
 
     async crearLink(cartId, cliente) {
-      await sesiones(cartId);
+      // Reemplazar una sesión vencida la borra: primero se intenta cerrar la bolsa.
+      sinCobro.delete(cartId);
+      await antesDeTocar(cartId);
       const { payment_collection: pc } = await medusa<{ payment_collection: { id: string } }>(
         "/payment-collections",
         "POST",
@@ -318,6 +373,7 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
       const sesion = res.payment_collection.payment_sessions?.find((s) => s.provider_id === EFIPAY);
       const link = sesion && aLink(sesion);
       if (!link) throw new ErrorTienda("Efipay no devolvió el link de pago.", false);
+      sinCobro.delete(cartId);
       return link;
     },
 

@@ -101,6 +101,7 @@ describe("aplicarEnvio", () => {
     const { fetchImpl } = falso((l) => {
       if (l.url.includes("/store/shipping-options")) return { json: { shipping_options: [opcion("so_pais", "pais", 20000)] } };
       if (l.url.endsWith("/perfiles")) return { json: { perfiles: ["sp1"] } };
+      if (l.url.includes("payment_sessions")) return { json: { cart: {} } };
       return undefined;
     });
     const err = await makeMedusaStore(cfg, fetchImpl).aplicarEnvio("cart_1", "t:Servientrega", "Medellín").catch((e) => e);
@@ -113,6 +114,7 @@ describe("aplicarEnvio", () => {
       if (l.url.includes("/store/shipping-options")) return { json: { shipping_options: [opcion("so_t", "transportadora", null)] } };
       if (l.url.endsWith("/perfiles")) return { json: { perfiles: ["sp1"] } };
       if (l.url.endsWith("/shipping-methods")) return { json: { cart: cart({ shipping_total: 14000 }) } };
+      if (l.url.includes("payment_sessions")) return { json: { cart: {} } };
       return undefined;
     });
     const b = await makeMedusaStore(cfg, fetchImpl).aplicarEnvio("cart_1", "t:Servientrega", "Medellín");
@@ -165,7 +167,8 @@ describe("sesión ya cobrada", () => {
       .crearLink("cart_1", { nombre: "L", correo: "l@x.co", celular: "3001234567" })
       .catch((e) => e);
     expect(err).toBeInstanceOf(ErrorTienda);
-    expect(llamadas.some((l) => l.metodo === "POST")).toBe(false);
+    // Intenta cerrar la bolsa, pero no abre otra sesión de pago.
+    expect(llamadas.some((l) => l.url.includes("/payment-collections"))).toBe(false);
   });
 });
 
@@ -198,8 +201,92 @@ describe("ponerDireccion", () => {
     await makeMedusaStore(cfg, fetchImpl).ponerDireccion("cart_1", {
       nombre: "Laura Gómez Ruiz", linea1: "Calle 1", ciudad: "Bogotá", departamento: "Cundinamarca", celular10: "3001234567",
     });
-    const b = llamadas[0]?.body as { shipping_address: Record<string, unknown>; billing_address: unknown };
+    const b = llamadas.find((l) => l.metodo === "POST")?.body as { shipping_address: Record<string, unknown>; billing_address: unknown };
     expect(b.shipping_address).toMatchObject({ first_name: "Laura", last_name: "Gómez Ruiz", country_code: "co", phone: "+573001234567", address_1: "Calle 1" });
     expect(b.billing_address).toEqual(b.shipping_address);
+  });
+});
+
+describe("antes de tocar una bolsa con cobro de Efipay", () => {
+  const dir = { nombre: "Laura Gómez", linea1: "Calle 1", ciudad: "Bogotá", departamento: "Cundinamarca", celular10: "3001234567" };
+  const conCierre = (cierre: { status?: number; json?: unknown }, sesiones: unknown[] = [sesion({})]) =>
+    falso((l) => {
+      if (l.url.endsWith("/complete")) return cierre;
+      if (l.metodo === "GET" && l.url.includes("payment_sessions"))
+        return { json: { cart: { payment_collection: { payment_sessions: sesiones } } } };
+      if (l.metodo === "GET" && l.url.endsWith("/carts/cart_1")) return { json: { cart: cart({ items: [{ id: "li_1", variant_id: "v1", quantity: 1 }] }) } };
+      if (l.url.includes("/line-items")) return { json: {} };
+      if (l.metodo === "POST" && l.url.endsWith("/carts/cart_1")) return { json: { cart: cart() } };
+      if (l.url.includes("/store/shipping-options")) return { json: { shipping_options: [opcion("so_pais", "pais", 20000)] } };
+      if (l.url.endsWith("/perfiles")) return { json: { perfiles: ["sp1"] } };
+      if (l.url.endsWith("/shipping-methods")) return { json: { cart: cart() } };
+      return undefined;
+    });
+  const pagada = { json: { type: "order", order: { id: "order_1" } } };
+  const noPaso = { json: { type: "cart", cart: cart(), error: { message: "Payment authorization failed" } } };
+
+  it("si al cerrarla sale el pedido, cambiarItems frena con el aviso de pago ya llegado", async () => {
+    const { llamadas, fetchImpl } = conCierre(pagada);
+    const err = await makeMedusaStore(cfg, fetchImpl).cambiarItems("cart_1", [{ variantId: "v1", cantidad: 3 }]).catch((e) => e);
+    expect(err).toBeInstanceOf(ErrorTienda);
+    expect(err.paraCliente).toBe(true);
+    expect(err.message).toBe(
+      "Tu pago ya llegó, pero el pedido no se alcanzó a cerrar. No pagues otra vez: lo estamos revisando y te escribimos.",
+    );
+    expect(llamadas.some((l) => l.url.includes("/line-items"))).toBe(false);
+  });
+
+  it("si al cerrarla vuelve la bolsa (pago no autorizado), ponerDireccion sigue", async () => {
+    const { llamadas, fetchImpl } = conCierre(noPaso);
+    await makeMedusaStore(cfg, fetchImpl).ponerDireccion("cart_1", dir);
+    const i = llamadas.findIndex((l) => l.url.endsWith("/complete"));
+    const j = llamadas.findIndex((l) => l.metodo === "POST" && l.url.endsWith("/carts/cart_1"));
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(j).toBeGreaterThan(i);
+  });
+
+  it("un rechazo 4xx al cerrar también deja seguir", async () => {
+    const { llamadas, fetchImpl } = conCierre({ status: 400, json: { message: "Payment sessions are required" } });
+    await makeMedusaStore(cfg, fetchImpl).aplicarEnvio("cart_1", "fija", "Medellín");
+    expect(llamadas.some((l) => l.url.endsWith("/shipping-methods"))).toBe(true);
+  });
+
+  it("si la tienda falla al cerrar, no toca la bolsa", async () => {
+    const { llamadas, fetchImpl } = conCierre({ status: 500, json: {} });
+    const err = await makeMedusaStore(cfg, fetchImpl).ponerDireccion("cart_1", dir).catch((e) => e);
+    expect(err).toBeInstanceOf(ErrorTienda);
+    expect(err.paraCliente).toBe(false);
+    expect(llamadas.some((l) => l.metodo === "POST" && l.url.endsWith("/carts/cart_1"))).toBe(false);
+  });
+
+  it("crearLink sobre un link vencido intenta cerrar antes de abrir otro cobro", async () => {
+    const vencida = sesion({ data: { url: "u", vence: new Date(Date.now() - 1000).toISOString() } });
+    const { llamadas, fetchImpl } = conCierre(pagada, [vencida]);
+    const err = await makeMedusaStore(cfg, fetchImpl)
+      .crearLink("cart_1", { nombre: "L", correo: "l@x.co", celular: "3001234567" })
+      .catch((e) => e);
+    expect(err.paraCliente).toBe(true);
+    expect(llamadas.some((l) => l.url.endsWith("/complete"))).toBe(true);
+    expect(llamadas.some((l) => l.url.includes("/payment-collections"))).toBe(false);
+  });
+
+  it("sin sesión de Efipay no intenta cerrar", async () => {
+    const { llamadas, fetchImpl } = conCierre(pagada, [sesion({ provider_id: "pp_system_default" })]);
+    await makeMedusaStore(cfg, fetchImpl).ponerDireccion("cart_1", dir);
+    expect(llamadas.some((l) => l.url.endsWith("/complete"))).toBe(false);
+  });
+
+  it("en una bolsa recién creada no pregunta por cobros", async () => {
+    const { llamadas, fetchImpl } = conCierre(pagada);
+    const s = makeMedusaStore(cfg, fetchImpl);
+    const fetchCrear = falso(() => ({ json: { cart: cart() } }));
+    const nueva = makeMedusaStore(cfg, fetchCrear.fetchImpl);
+    await nueva.crearBolsa({ email: "a@b.co", items: [{ variantId: "v1", cantidad: 1 }], metadata: {} });
+    await nueva.ponerDireccion("cart_1", dir);
+    expect(fetchCrear.llamadas.some((l) => l.url.includes("payment_sessions"))).toBe(false);
+    expect(fetchCrear.llamadas.some((l) => l.url.endsWith("/complete"))).toBe(false);
+    // Otra instancia que no la creó sí revisa.
+    await s.ponerDireccion("cart_1", dir).catch(() => null);
+    expect(llamadas.some((l) => l.url.includes("payment_sessions"))).toBe(true);
   });
 });
