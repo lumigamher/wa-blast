@@ -6,8 +6,12 @@ export function makeAnthropicProvider(client: Anthropic): LlmProvider {
     async chat(input): Promise<LlmResponse> {
       const res = await client.messages.create({
         model: input.model,
-        max_tokens: 1024,
-        temperature: input.temperature,
+        // Los Claude actuales piensan por defecto y ese pensamiento cuenta
+        // dentro de max_tokens: con 1024 la respuesta podía quedar cortada.
+        max_tokens: 8192,
+        // Sin temperature: Claude Haiku/Sonnet/Opus 5.x y Fable la rechazan
+        // con 400 ("temperature is deprecated for this model"), y desde la
+        // versión de API 2026-10-21 la rechazan todos los modelos.
         system: input.system,
         tools: input.tools.map((t) => ({
           name: t.name,
