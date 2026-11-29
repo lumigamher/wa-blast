@@ -198,7 +198,9 @@ describe("enviar_archivo", () => {
       Buffer.from([255, 216, 255, 224]), // JPEG magic bytes
     );
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      // uploadMedia exige `id` en la respuesta de /media; /messages devuelve `messages`.
+      if (String(input).includes("/media")) return new Response(JSON.stringify({ id: "meta_up" }), { status: 200 });
       return new Response(JSON.stringify({ messages: [{ id: "m1" }] }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -448,7 +450,9 @@ describe("enviar_archivo", () => {
       Buffer.from([1, 2, 3, 4, 5]), // Invalid WebP data
     );
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      // uploadMedia exige `id` en la respuesta de /media; /messages devuelve `messages`.
+      if (String(input).includes("/media")) return new Response(JSON.stringify({ id: "meta_up" }), { status: 200 });
       return new Response(JSON.stringify({ messages: [{ id: "m1" }] }), {
         status: 200,
         headers: { "content-type": "application/json" },

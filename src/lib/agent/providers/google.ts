@@ -12,7 +12,7 @@ type GeminiPart =
   | { functionCall: { name: string; args: Record<string, unknown> } }
   | { functionResponse: { name: string; response: Record<string, unknown> } };
 
-function toGeminiContents(messages: LlmMessage[]): { role: "user" | "model"; parts: GeminiPart[] }[] {
+export function toGeminiContents(messages: LlmMessage[]): { role: "user" | "model"; parts: GeminiPart[] }[] {
   const contents: { role: "user" | "model"; parts: GeminiPart[] }[] = [];
   for (const m of messages) {
     if (m.role === "user") {
@@ -42,7 +42,11 @@ function toGeminiContents(messages: LlmMessage[]): { role: "user" | "model"; par
       } catch {
         response = { result: m.content };
       }
-      contents.push({ role: "user", parts: [{ functionResponse: { name, response } }] });
+      // Llamadas paralelas del mismo paso: todas las respuestas van en UN solo content user.
+      const part: GeminiPart = { functionResponse: { name, response } };
+      const last = contents[contents.length - 1];
+      if (last && last.role === "user" && last.parts.every((p) => "functionResponse" in p)) last.parts.push(part);
+      else contents.push({ role: "user", parts: [part] });
     }
   }
   return contents;
@@ -67,7 +71,7 @@ export function makeGoogleProvider(apiKey: string, fetchImpl: typeof fetch = fet
               ],
             }
           : {}),
-        generationConfig: { temperature: input.temperature, maxOutputTokens: 1024 },
+        generationConfig: { temperature: input.temperature, maxOutputTokens: 4096 },
       };
 
       const res = await fetchImpl(

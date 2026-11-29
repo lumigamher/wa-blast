@@ -1,7 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
 import { organization, products, productVariants } from "@/lib/db/schema";
 import { addImageUrl, addImageUpload, listImages, deleteImage, imageUrl } from "./images";
+
+vi.mock("@/lib/security/assert-public-url", async (orig) => ({
+  ...(await orig<typeof import("@/lib/security/assert-public-url")>()),
+  assertPublicUrl: async (u: string) => new URL(u),
+}));
+
 
 async function seed(db: ReturnType<typeof makeTestDb>["db"]) {
   await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
@@ -84,5 +90,17 @@ describe("images", () => {
     expect(images).toHaveLength(2);
     expect(images[0]!.variantId).toBe("v1");
     expect(images[1]!.variantId).toBeNull();
+  });
+
+  it("addImageUrl y addImageUpload rechazan producto o variante de otra org", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.insert(organization).values({ id: "o2", name: "o2", slug: "o2", createdAt: new Date() });
+    await expect(addImageUrl(db, "o2", "p1", { url: "https://example.com/a.png" })).rejects.toThrow(/Producto no encontrado/);
+    await expect(addImageUpload(db, "o2", "p1", { mediaAssetId: "m" })).rejects.toThrow(/Producto no encontrado/);
+    await expect(addImageUrl(db, "o1", "p1", { url: "https://example.com/a.png", variantId: "v-ajena" })).rejects.toThrow(/Variante no encontrada/);
+    expect(await listImages(db, "o1", "p1")).toHaveLength(0);
+    await addImageUrl(db, "o1", "p1", { url: "https://example.com/a.png", variantId: "v1" });
+    expect(await listImages(db, "o1", "p1")).toHaveLength(1);
   });
 });

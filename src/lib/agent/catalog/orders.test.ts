@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
 import { eq } from "drizzle-orm";
 import { organization, orders, conversations, contacts } from "@/lib/db/schema";
-import { createOrder, getLatestOrderForConversation, setOrderShipping, listOrders, countOrders, getOrder, updateOrderStatus, setOrderDispatched } from "./orders";
+import { createOrder, getLatestOrderForConversation, setOrderShipping, listOrders, countOrders, getOrder, updateOrderStatus, setOrderDispatched, getBoardData, inicioDiaColombia, PAGADO_EN_TIENDA } from "./orders";
 import type { CatalogProvider, Product } from "@/lib/agent/integrations/catalog/types";
 
 const PRODS: Record<string, Product> = {
@@ -255,3 +255,63 @@ describe("cobro de la tienda sin pedido de Medusa: el pago lo confirma la tienda
   });
 });
 
+
+describe("updateOrderStatus: pedido pagado en la tienda", () => {
+  async function montar() {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await db.insert(orders).values({ id: "t1", orgId: "o1", status: "pagado", medusaOrderId: "order_1", createdAt: new Date() });
+    await db.insert(orders).values({ id: "m1", orgId: "o1", status: "pagado", createdAt: new Date() });
+    return db;
+  }
+  it("no vuelve a pendiente/confirmado ni se cancela desde el tablero", async () => {
+    const db = await montar();
+    for (const s of ["pendiente", "confirmado", "cancelado"] as const) {
+      await expect(updateOrderStatus(db, "o1", "t1", s)).rejects.toThrow(PAGADO_EN_TIENDA);
+    }
+    expect((await db.select().from(orders).where(eq(orders.id, "t1")))[0].status).toBe("pagado");
+  });
+  it("un pagado a mano (sin pedido de Medusa) sí se puede devolver", async () => {
+    const db = await montar();
+    await updateOrderStatus(db, "o1", "m1", "confirmado");
+    expect((await db.select().from(orders).where(eq(orders.id, "m1")))[0].status).toBe("confirmado");
+  });
+});
+
+describe("createOrder: numeración", () => {
+  it("cada pedido nuevo toma el siguiente número de la org", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    const a = await createOrder(db, { orgId: "o1", items: [{ productId: "p1", cantidad: 1 }] }, fakeProvider);
+    const b = await createOrder(db, { orgId: "o1", items: [{ productId: "p2", cantidad: 1 }] }, fakeProvider);
+    expect([a.numero, b.numero]).toEqual([1, 2]);
+  });
+});
+
+describe("getBoardData", () => {
+  it("columnas abiertas sin límite, despachados de 48 h y 'Hoy' en hora de Colombia", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    // 12:00 UTC del 10-dic = 7:00 a. m. en Bogotá; el día colombiano empezó a las 05:00 UTC.
+    const ahora = new Date("2026-12-10T12:00:00.000Z");
+    expect(inicioDiaColombia(ahora).toISOString()).toBe("2026-12-10T05:00:00.000Z");
+    const viejo = new Date("2026-11-01T12:00:00.000Z");
+    const rows = Array.from({ length: 250 }, (_, i) => ({ id: `n${i}`, orgId: "o1", status: "pendiente" as const, totalCop: 100, createdAt: viejo }));
+    await db.insert(orders).values(rows);
+    await db.insert(orders).values([
+      { id: "hoy1", orgId: "o1", status: "pagado", totalCop: 5000, createdAt: new Date("2026-12-10T06:00:00.000Z") },
+      // 04:59 UTC del 10-dic = 11:59 p. m. del 9 en Bogotá: no es de hoy
+      { id: "ayer", orgId: "o1", status: "pendiente", totalCop: 700, createdAt: new Date("2026-12-10T04:59:00.000Z") },
+      { id: "canc", orgId: "o1", status: "cancelado", totalCop: 900, createdAt: new Date("2026-12-10T08:00:00.000Z") },
+      { id: "desp47", orgId: "o1", status: "pagado", totalCop: 1, createdAt: viejo, dispatchedAt: new Date(ahora.getTime() - 47 * 3600_000) },
+      { id: "desp49", orgId: "o1", status: "pagado", totalCop: 1, createdAt: viejo, dispatchedAt: new Date(ahora.getTime() - 49 * 3600_000) },
+    ]);
+    const d = await getBoardData(db, "o1", ahora);
+    expect(d.columns.nuevos).toHaveLength(251);
+    expect(d.columns.pagados.map((o) => o.id)).toEqual(["hoy1"]);
+    expect(d.columns.despachados.map((o) => o.id)).toEqual(["desp47"]);
+    expect(d.cancelados.map((o) => o.id)).toEqual(["canc"]);
+    expect(d.todayCount).toBe(1);
+    expect(d.todayTotalCop).toBe(5000);
+  });
+});

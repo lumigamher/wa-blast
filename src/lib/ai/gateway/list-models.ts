@@ -1,20 +1,13 @@
+import { assertPublicUrl, readTextLimited } from "@/lib/security/assert-public-url";
 import type { GatewayProvider } from "./config";
+import { formatContext, type ListedModel } from "./list-models-shared";
+
+export { formatContext, type ListedModel };
 
 /**
  * Lista en vivo los modelos disponibles del proveedor conectado.
  * Los ids conocidos se enriquecen con label/hint y van primero como recomendados.
  */
-export type ListedModel = {
-  id: string;
-  label: string;
-  hint?: string;
-  cost?: "económico" | "equilibrado" | "premium";
-  recommended?: boolean;
-  /** Solo OpenRouter: el modelo no cobra por tokens (variante `:free`). */
-  free?: boolean;
-  contextLength?: number;
-};
-
 export type ListModelsResult =
   | { ok: true; models: ListedModel[] }
   | { ok: false; error: string };
@@ -49,13 +42,6 @@ function enrich(provider: GatewayProvider, ids: string[]): ListedModel[] {
     if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
     return a.label.localeCompare(b.label);
   });
-}
-
-/** "1M tokens" / "262K tokens" — para mostrar el contexto sin ruido. */
-export function formatContext(tokens: number): string {
-  if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M tokens`;
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K tokens`;
-  return `${tokens} tokens`;
 }
 
 type OpenRouterModel = {
@@ -120,18 +106,25 @@ export async function listProviderModels(
     if (!base) return { ok: false, error: "Falta la URL base del proveedor." };
     url = `${base}/models`;
     headers = { authorization: `Bearer ${key}` };
+    if (provider === "custom") {
+      try {
+        await assertPublicUrl(url);
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : "URL no permitida." };
+      }
+    }
   }
 
   let res: Response;
   try {
-    res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
+    res = await fetchImpl(url, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
   } catch (e) {
     return { ok: false, error: friendlyError(provider, null, (e as Error)?.message ?? "") };
   }
   if (!res.ok) return { ok: false, error: friendlyError(provider, res.status) };
 
   try {
-    const data = (await res.json()) as {
+    const data = JSON.parse(await readTextLimited(res, 5_000_000)) as {
       data?: OpenRouterModel[];
       models?: { name?: string; supportedGenerationMethods?: string[] }[];
     };

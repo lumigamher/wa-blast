@@ -7,6 +7,7 @@ import { makeOpenAiProvider } from "@/lib/agent/providers/openai";
 import type { LlmProvider } from "@/lib/agent/providers/types";
 import { makeOpenAiEmbeddingProvider } from "@/lib/agent/rag/embeddings/openai";
 import type { EmbeddingProvider } from "@/lib/agent/rag/embeddings/types";
+import { assertPublicUrl } from "@/lib/security/assert-public-url";
 import { getGatewayConfig } from "./config";
 import { errorModeloCruzado } from "./model-provider";
 import { withFallbackModel } from "./with-fallback";
@@ -14,6 +15,13 @@ import { withFallbackModel } from "./with-fallback";
 export type ChatResolution =
   | { ok: true; provider: LlmProvider; model: string; fallbackModel: string | null }
   | { ok: false; error: string };
+
+/** Tiempo máximo por llamada al modelo y reintentos propios del SDK. */
+export const LLM_TIMEOUT_MS = 60_000;
+export const LLM_MAX_RETRIES = 1;
+
+const sinRedirecciones = ((input: RequestInfo | URL, init?: RequestInit) =>
+  fetch(input, { ...init, redirect: "error" })) as typeof fetch;
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
@@ -26,6 +34,8 @@ export function makeOpenRouterClient(apiKey: string): OpenAI {
   return new OpenAI({
     apiKey,
     baseURL: OPENROUTER_BASE_URL,
+    timeout: LLM_TIMEOUT_MS,
+    maxRetries: LLM_MAX_RETRIES,
     defaultHeaders: {
       "HTTP-Referer": "https://luladev.com",
       "X-Title": "Lula",
@@ -44,7 +54,7 @@ export async function resolveChatProvider(db: DB, orgId: string): Promise<ChatRe
       return { ok: false, error: "Falta tu API key de Anthropic. Agrégala en Configuración › IA." };
     return {
       ok: true,
-      provider: withFallbackModel(makeAnthropicProvider(new Anthropic({ apiKey: cfg.anthropicKey })), cfg.fallbackModel),
+      provider: withFallbackModel(makeAnthropicProvider(new Anthropic({ apiKey: cfg.anthropicKey, timeout: LLM_TIMEOUT_MS, maxRetries: LLM_MAX_RETRIES })), cfg.fallbackModel),
       model: cfg.chatModel,
       fallbackModel: cfg.fallbackModel,
     };
@@ -72,10 +82,23 @@ export async function resolveChatProvider(db: DB, orgId: string): Promise<ChatRe
   if (cfg.chatProvider === "custom") {
     if (!cfg.customKey || !cfg.customBaseUrl)
       return { ok: false, error: "Falta la URL base o la API key de tu proveedor. Agrégalas en Configuración › IA." };
+    try {
+      await assertPublicUrl(cfg.customBaseUrl);
+    } catch (e) {
+      return { ok: false, error: `La URL base de tu proveedor no sirve: ${e instanceof Error ? e.message : "no permitida"} Corrígela en Configuración › IA.` };
+    }
     return {
       ok: true,
       provider: withFallbackModel(
-        makeOpenAiProvider(new OpenAI({ apiKey: cfg.customKey, baseURL: cfg.customBaseUrl })),
+        makeOpenAiProvider(
+          new OpenAI({
+            apiKey: cfg.customKey,
+            baseURL: cfg.customBaseUrl,
+            timeout: LLM_TIMEOUT_MS,
+            maxRetries: LLM_MAX_RETRIES,
+            fetch: sinRedirecciones,
+          }),
+        ),
         cfg.fallbackModel,
       ),
       model: cfg.chatModel,
@@ -85,7 +108,7 @@ export async function resolveChatProvider(db: DB, orgId: string): Promise<ChatRe
   if (!cfg.openaiKey) return { ok: false, error: "Falta tu API key de OpenAI. Agrégala en Configuración › IA." };
   return {
     ok: true,
-    provider: withFallbackModel(makeOpenAiProvider(new OpenAI({ apiKey: cfg.openaiKey })), cfg.fallbackModel),
+    provider: withFallbackModel(makeOpenAiProvider(new OpenAI({ apiKey: cfg.openaiKey, timeout: LLM_TIMEOUT_MS, maxRetries: LLM_MAX_RETRIES })), cfg.fallbackModel),
     model: cfg.chatModel,
     fallbackModel: cfg.fallbackModel,
   };

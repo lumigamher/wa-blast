@@ -7,6 +7,12 @@ import { addImageUrl } from "../../catalog/images";
 import { saveCatalogConfig } from "../../integrations/catalog/config";
 import { enviarFotoProducto, buildCaption } from "./enviar-foto-producto";
 
+vi.mock("@/lib/security/assert-public-url", async (orig) => ({
+  ...(await orig<typeof import("@/lib/security/assert-public-url")>()),
+  assertPublicUrl: async (u: string) => new URL(u),
+}));
+
+
 describe("buildCaption", () => {
   it("construye caption con nombre, variante y precio", () => {
     const result = buildCaption(

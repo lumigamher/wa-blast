@@ -9,6 +9,9 @@ export type AgentJob = {
   orgId: string;
   conversationId: string;
   recipient: string | Recipient;
+  /** Intento actual (1..maxAttempts) y tope: los pone la cola al reclamar el job. */
+  attempt?: number;
+  maxAttempts?: number;
 };
 
 export type TurnRunner = (db: DB, job: AgentJob) => Promise<void>;
@@ -19,12 +22,13 @@ export type QueueDeps = { runTurn?: TurnRunner };
 type AgentJobRow = typeof agentJobs.$inferSelect;
 
 /**
- * Duración del lock de un turno en curso: 10 min. El lock no se renueva, así
- * que debe cubrir de sobra el turno más largo (varios pasos de LLM sin timeout
- * propio). Una respuesta duplicada por WhatsApp es peor que retomar tarde un
- * turno tras un reinicio.
+ * Duración del lock de un turno en curso: 25 min. El lock no se renueva, así
+ * que debe cubrir el peor turno: cada llamada al modelo tiene timeout de 60 s y
+ * 1 reintento (≈120 s), el modelo de respaldo duplica eso (≈240 s) y un turno
+ * hace hasta 5 pasos (≈1.200 s). Una respuesta duplicada por WhatsApp es peor
+ * que retomar tarde un turno tras un reinicio.
  */
-export const AGENT_LOCK_MS = 600_000;
+export const AGENT_LOCK_MS = 1_500_000;
 /** Intentos fallidos antes de descartar el job. */
 export const AGENT_MAX_ATTEMPTS = 3;
 /** Jobs por barrido del cron. */
@@ -145,6 +149,8 @@ export async function runAgentJob(db: DB, conversationId: string, deps?: QueueDe
     orgId: claimed.orgId,
     conversationId,
     recipient: JSON.parse(claimed.recipientJson) as string | Recipient,
+    attempt: claimed.attempts,
+    maxAttempts: AGENT_MAX_ATTEMPTS,
   };
   const runTurn = deps?.runTurn ?? runRealTurn;
   let error: unknown = undefined;

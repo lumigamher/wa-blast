@@ -55,7 +55,7 @@ export async function runRealTurn(db: DB, job: AgentJob): Promise<void> {
   await setAgentTyping(db, conversationId, new Date(Date.now() + 30_000)).catch(() => {});
 
   try {
-    await runAgentTurn(db, orgId, conversationId, { sender, to: recipient });
+    await runAgentTurn(db, orgId, conversationId, { sender, to: recipient, attempt: job.attempt, maxAttempts: job.maxAttempts });
   } finally {
     // Limpiar "escribiendo…" con éxito o error
     await setAgentTyping(db, conversationId, null).catch(() => {});

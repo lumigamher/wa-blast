@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { decrypt, encrypt } from "@/lib/crypto/encrypt";
 import type { DB } from "@/lib/db/client";
 import { aiGateway } from "@/lib/db/schema";
+import { assertPublicUrl } from "@/lib/security/assert-public-url";
 import { errorModeloCruzado } from "./model-provider";
 
 export type GatewayProvider = "openai" | "anthropic" | "google" | "openrouter" | "custom";
@@ -81,6 +82,8 @@ export async function saveGatewayConfig(db: DB, orgId: string, patch: GatewayPat
     patch.customBaseUrl !== undefined
       ? patch.customBaseUrl.trim() || null
       : (existing?.customBaseUrl ?? null);
+  // SSRF: la base custom se valida al guardar (https, host público) y otra vez antes de cada uso.
+  if (patch.customBaseUrl !== undefined && customBaseUrl) await assertPublicUrl(customBaseUrl);
   const updatedAt = now;
   await db
     .insert(aiGateway)

@@ -342,4 +342,46 @@ describe("enviar_checkout", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("si el resumen salió y el Flow falló, el resultado lo dice (para no repetir el resumen)", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o10", name: "o10", slug: "o10", createdAt: new Date() });
+    await db.insert(organizationSettings).values({
+      orgId: "o10", metaPhoneId: "123", metaAccessTokenEnc: encrypt("test-token"), updatedAt: new Date(),
+    });
+    await db.insert(conversations).values({
+      id: "c10", orgId: "o10", phone: "+57300", lastMessageAt: new Date(), unreadCount: 0, createdAt: new Date(),
+    });
+    await db.insert(orders).values({
+      id: "ord-10", orgId: "o10", conversationId: "c10", status: "pendiente", totalCop: 9000, itemsJson: "[]", createdAt: new Date(),
+    });
+    await saveAgentConfig(db, "o10", { checkoutFlowId: "flow-10" });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ messages: [{ id: "m10" }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 400, message: "Flow no publicado" } }), { status: 400 }));
+    const r = await enviarCheckout.run({}, { db, orgId: "o10", conversationId: "c10" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("YA se envió");
+  });
+
+  it("sin orderId solo mira pedidos de la propia org aunque la conversación coincida", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o11", name: "o11", slug: "o11", createdAt: new Date() });
+    await db.insert(organization).values({ id: "o12", name: "o12", slug: "o12", createdAt: new Date() });
+    await db.insert(organizationSettings).values({
+      orgId: "o11", metaPhoneId: "123", metaAccessTokenEnc: encrypt("test-token"), updatedAt: new Date(),
+    });
+    await db.insert(conversations).values({
+      id: "c11", orgId: "o11", phone: "+57300", lastMessageAt: new Date(), unreadCount: 0, createdAt: new Date(),
+    });
+    // Pedido de OTRA org apuntando a la misma conversationId.
+    await db.insert(orders).values({
+      id: "ord-ajeno", orgId: "o12", conversationId: "c11", status: "pendiente", totalCop: 1, itemsJson: "[]", createdAt: new Date(),
+    });
+    await saveAgentConfig(db, "o11", { checkoutFlowId: "flow-11" });
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const r = await enviarCheckout.run({}, { db, orgId: "o11", conversationId: "c11" });
+    expect(r.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

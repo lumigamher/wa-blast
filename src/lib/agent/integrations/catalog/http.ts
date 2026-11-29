@@ -1,3 +1,4 @@
+import { assertPublicUrl, readTextLimited } from "@/lib/security/assert-public-url";
 import type { CatalogProvider, Product } from "./types";
 
 interface HttpCatalogConfig {
@@ -32,8 +33,10 @@ export function makeHttpCatalog(cfg: HttpCatalogConfig): CatalogProvider {
           headers["Authorization"] = `Bearer ${apiKey}`;
         }
 
+        await assertPublicUrl(fetchUrl);
         const response = await fetch(fetchUrl, {
           headers,
+          redirect: "error",
           signal: controller.signal,
         });
 
@@ -43,7 +46,7 @@ export function makeHttpCatalog(cfg: HttpCatalogConfig): CatalogProvider {
           return [];
         }
 
-        const data = await response.json();
+        const data = JSON.parse(await readTextLimited(response, 2_000_000));
         let items: unknown[] = [];
 
         if (Array.isArray(data)) {
@@ -102,8 +105,10 @@ export function makeHttpCatalog(cfg: HttpCatalogConfig): CatalogProvider {
           headers["Authorization"] = `Bearer ${apiKey}`;
         }
 
+        await assertPublicUrl(fetchUrl);
         const response = await fetch(fetchUrl, {
           headers,
+          redirect: "error",
           signal: controller.signal,
         });
 
@@ -113,7 +118,7 @@ export function makeHttpCatalog(cfg: HttpCatalogConfig): CatalogProvider {
           return null;
         }
 
-        const data = await response.json();
+        const data = JSON.parse(await readTextLimited(response, 2_000_000));
         let item: unknown = data;
 
         if (data && typeof data === "object" && "data" in data) {

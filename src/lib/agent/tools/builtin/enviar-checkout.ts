@@ -49,7 +49,7 @@ export const enviarCheckout: AgentTool = {
       const [row] = await ctx.db
         .select()
         .from(orders)
-        .where(eq(orders.conversationId, ctx.conversationId))
+        .where(and(eq(orders.orgId, ctx.orgId), eq(orders.conversationId, ctx.conversationId)))
         .orderBy(desc(orders.createdAt))
         .limit(1);
       order = row;
@@ -108,7 +108,11 @@ export const enviarCheckout: AgentTool = {
     });
 
     if ("error" in flowResult) {
-      return { ok: false, error: flowResult.error.message };
+      // El resumen ya salió: el modelo no debe repetirlo al reintentar.
+      return {
+        ok: false,
+        error: `El resumen del pedido YA se envió al cliente, pero el formulario de pago no se pudo enviar (${flowResult.error.message}). No repitas el resumen: dile que en un momento le llega el formulario, o escala a una persona.`,
+      };
     }
 
     await recordOutboundText(ctx.db, {

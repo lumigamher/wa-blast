@@ -48,11 +48,15 @@ export async function saveAgentConfig(
     model: "gpt-5-mini",
     ...DEFAULTS,
   };
+  // El orgId SIEMPRE es el de la sesión: un orgId dentro del patch no puede
+  // escribir (ni pisar) la config de otra org.
+  const { orgId: _ignorado, ...parche } = patch;
+  void _ignorado;
   await db
     .insert(agentConfigs)
-    .values({ orgId, ...defaults, ...patch, updatedAt: now })
+    .values({ ...defaults, ...parche, orgId, updatedAt: now })
     .onConflictDoUpdate({
       target: agentConfigs.orgId,
-      set: { ...patch, updatedAt: now },
+      set: { ...parche, updatedAt: now },
     });
 }

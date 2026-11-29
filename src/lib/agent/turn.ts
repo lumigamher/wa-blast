@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { agentRuns, messages, conversations } from "@/lib/db/schema";
 import { recordOutboundMessage } from "@/lib/inbox/store";
@@ -9,6 +9,7 @@ import { VENTANA_CONVERSACION_MS, buildSystemPrompt, quitarSaludoRepetido, toLlm
 import { estimateCostCop, estimateEmbeddingCostCop } from "./cost";
 import { isOverCostCap } from "./guardrails";
 import { isPaused, pauseAgent } from "./pause";
+import { esErrorTransitorio } from "./errors";
 import { toWhatsAppFormat } from "./whatsapp-format";
 import type { GatewayProvider } from "@/lib/ai/gateway/config";
 import { resolveChatProvider, resolveEmbeddingProvider } from "@/lib/ai/gateway/resolve";
@@ -24,7 +25,7 @@ import { buildCustomerProfile } from "./customer/profile";
 export type AgentSender = (input: { to: string | Recipient; body: string; replyTo?: string }) => Promise<{ wamid: string | null }>;
 
 /** Lo que ve el cliente cuando la IA escala a un humano. */
-export const MENSAJE_ESCALADO = "Permíteme un momento 🙏 Un compañero del equipo continúa contigo enseguida para ayudarte.";
+export const MENSAJE_ESCALADO = "Permíteme un momento. Un compañero del equipo continúa contigo enseguida para ayudarte.";
 
 const HISTORY_LIMIT = Number(process.env.AGENT_HISTORY_LIMIT ?? 10);
 
@@ -68,8 +69,17 @@ export async function runAgentTurn(
   db: DB,
   orgId: string,
   conversationId: string,
-  deps: { provider?: LlmProvider; embeddings?: EmbeddingProvider; sender: AgentSender; to: string | Recipient },
+  deps: {
+    provider?: LlmProvider;
+    embeddings?: EmbeddingProvider;
+    sender: AgentSender;
+    to: string | Recipient;
+    /** Intento actual del job en la cola y tope. Sin esto no se reintenta: un error transitorio va directo al handoff. */
+    attempt?: number;
+    maxAttempts?: number;
+  },
 ): Promise<void> {
+  const inicioTurno = new Date(Math.floor(Date.now() / 1000) * 1000);
   const config = await getAgentConfig(db, orgId);
   if (!config.enabled) return;
   if (await isPaused(db, conversationId)) return;
@@ -83,10 +93,11 @@ export async function runAgentTurn(
 
   // Load messages and compute last inbound wamid for reply quote
   const rows = await db
-    .select({ direction: messages.direction, body: messages.body, wamid: messages.wamid })
+    .select({ direction: messages.direction, body: messages.body, wamid: messages.wamid, type: messages.type })
     .from(messages)
     .where(eq(messages.conversationId, conversationId))
-    .orderBy(desc(messages.createdAt))
+    // createdAt va en segundos: rowid desempata para un orden estable.
+    .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`))
     .limit(HISTORY_LIMIT);
   const lastInboundMsg = rows.find((m) => m.direction === "in");
   const lastInboundWamid = lastInboundMsg?.wamid ?? undefined;
@@ -97,7 +108,7 @@ export async function runAgentTurn(
     .select({ createdAt: messages.createdAt })
     .from(messages)
     .where(and(eq(messages.conversationId, conversationId), eq(messages.direction, "out")))
-    .orderBy(desc(messages.createdAt))
+    .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`))
     .limit(1);
   const conversacionEnCurso =
     !!ultimoSaliente && Date.now() - ultimoSaliente.createdAt.getTime() < VENTANA_CONVERSACION_MS;
@@ -116,11 +127,18 @@ export async function runAgentTurn(
     // Resolve from gateway; if no key → send fallback and return
     const resolved = await resolveChatProvider(db, orgId);
     if (!resolved.ok) {
-      // No usable gateway config: send fallback message and return gracefully
-      const sent = await deps.sender({ to: deps.to, body: config.fallbackMessage, replyTo: lastInboundWamid });
-      await recordOutboundMessage(db, {
-        orgId, conversationId, wamid: sent.wamid, type: "text", body: config.fallbackMessage,
-        status: sent.wamid ? "sent" : "failed",
+      await db.insert(agentRuns).values({
+        id: randomUUID(), orgId, conversationId, stepsJson: "[]",
+        promptTokens: 0, completionTokens: 0, costCop: 0, status: "error",
+        errorMessage: resolved.error, createdAt: new Date(),
+      });
+      await handoffOnFailure(db, orgId, conversationId, {
+        reason: `La IA no tiene un modelo configurado o la llave no sirve; revisa Configuración › IA. (${resolved.error})\n\nSe pausó la IA en esta conversación para que un humano continúe.`,
+        agentName: config.name,
+        fallbackMessage: config.fallbackMessage,
+        sender: deps.sender,
+        to: deps.to,
+        replyTo: lastInboundWamid,
       });
       return;
     }
@@ -132,7 +150,7 @@ export async function runAgentTurn(
 
   const tools = await resolveTools(db, orgId);
 
-  const history = toLlmHistory(rows.reverse());
+  const history = toLlmHistory(rows.reverse(), { recortado: rows.length >= HISTORY_LIMIT });
 
   // Auto-RAG: recupera info de los documentos de la org relevante al último mensaje del cliente.
   const lastIncoming = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -173,6 +191,23 @@ export async function runAgentTurn(
     return;
   }
 
+  // Si algo ya salió hacia el cliente en este turno, reintentar duplicaría la respuesta.
+  let enviado = false;
+  const yaSeEnvioAlgo = async (): Promise<boolean> => {
+    if (enviado) return true;
+    const [r] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(and(eq(messages.conversationId, conversationId), eq(messages.direction, "out"), gte(messages.createdAt, inicioTurno)))
+      .limit(1);
+    return !!r;
+  };
+  const sender: AgentSender = async (input) => {
+    const out = await deps.sender(input);
+    enviado = true;
+    return out;
+  };
+
   try {
     const res = await runAgentLoop({
       provider: chatProvider,
@@ -202,7 +237,7 @@ export async function runAgentTurn(
     if (res.status === "escalated") {
       // 1) Aviso amable al cliente (no lo dejamos en silencio).
       const handoff = MENSAJE_ESCALADO;
-      const sent = await deps.sender({ to: deps.to, body: handoff, replyTo: lastInboundWamid });
+      const sent = await sender({ to: deps.to, body: handoff, replyTo: lastInboundWamid });
       await recordOutboundMessage(db, {
         orgId, conversationId, wamid: sent.wamid, type: "text", body: handoff,
         status: sent.wamid ? "sent" : "failed",
@@ -222,18 +257,37 @@ export async function runAgentTurn(
       }
       // 3) Pausar la IA (handoff).
       await pauseAgent(db, conversationId);
+    } else if (res.status === "ok" && !res.reply) {
+      // El modelo cerró sin texto. Si alguna herramienta ya le escribió al cliente en este turno
+      // (foto, archivo) es válido; si no, el cliente quedaría en visto: es un fallo.
+      if (!(await yaSeEnvioAlgo())) {
+        await db.insert(agentRuns).values({
+          id: randomUUID(), orgId, conversationId, stepsJson: JSON.stringify(res.steps),
+          promptTokens: res.usage.promptTokens, completionTokens: res.usage.completionTokens,
+          costCop: totalCostCop, status: "error", errorMessage: "el modelo respondió vacío", createdAt: new Date(),
+        });
+        await handoffOnFailure(db, orgId, conversationId, {
+          reason: `La IA no pudo responder: el modelo respondió vacío (${chatModel}, ${chatProviderKind}).\n\nSe pausó la IA para que un humano continúe. Si se repite, cambia de modelo en Configuración › IA.`,
+          agentName: config.name,
+          fallbackMessage: config.fallbackMessage,
+          sender: deps.sender,
+          to: deps.to,
+          replyTo: lastInboundWamid,
+        });
+        return;
+      }
     } else if (res.status === "ok" && res.reply) {
       // El modelo escribe markdown estándar por costumbre; WhatsApp lo muestra
       // crudo (`**así**`). Se traduce ANTES de enviar y se guarda lo mismo que
       // se envió, para que el historial refleje lo que vio el cliente.
       const reply = toWhatsAppFormat(conversacionEnCurso ? quitarSaludoRepetido(res.reply) : res.reply);
-      const sent = await deps.sender({ to: deps.to, body: reply, replyTo: lastInboundWamid });
+      const sent = await sender({ to: deps.to, body: reply, replyTo: lastInboundWamid });
       await recordOutboundMessage(db, {
         orgId, conversationId, wamid: sent.wamid, type: "text", body: reply,
         status: sent.wamid ? "sent" : "failed",
       });
     } else if (res.status === "capped") {
-      const sent = await deps.sender({ to: deps.to, body: config.fallbackMessage, replyTo: lastInboundWamid });
+      const sent = await sender({ to: deps.to, body: config.fallbackMessage, replyTo: lastInboundWamid });
       await recordOutboundMessage(db, {
         orgId, conversationId, wamid: sent.wamid, type: "text", body: config.fallbackMessage,
         status: sent.wamid ? "sent" : "failed",
@@ -248,6 +302,23 @@ export async function runAgentTurn(
   } catch (e) {
     // Falla del provider/Meta: registra un run "error" para observabilidad.
     const detalle = e instanceof Error ? e.message : "error desconocido";
+    // Transitorio (429, 5xx, timeout, red) con intentos en la cola y nada enviado: se relanza
+    // para que la cola reintente en vez de pausar la IA de la conversación.
+    const reintentar =
+      deps.attempt !== undefined &&
+      deps.maxAttempts !== undefined &&
+      deps.attempt < deps.maxAttempts &&
+      esErrorTransitorio(e) &&
+      !(await yaSeEnvioAlgo().catch(() => true));
+    if (reintentar) {
+      await db.insert(agentRuns).values({
+        id: randomUUID(), orgId, conversationId, stepsJson: "[]",
+        promptTokens: 0, completionTokens: 0, costCop: 0, status: "error",
+        errorMessage: `${detalle} (intento ${deps.attempt} de ${deps.maxAttempts}, se reintenta)`,
+        createdAt: new Date(),
+      }).catch(() => {});
+      throw e;
+    }
     await db.insert(agentRuns).values({
       id: randomUUID(), orgId, conversationId, stepsJson: "[]",
       promptTokens: 0, completionTokens: 0, costCop: 0, status: "error",

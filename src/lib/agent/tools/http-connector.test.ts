@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeHttpTool, type HttpConnectorConfig } from "./http-connector";
 
+vi.mock("@/lib/security/assert-public-url", async (orig) => ({
+  ...(await orig<typeof import("@/lib/security/assert-public-url")>()),
+  assertPublicUrl: async (u: string) => new URL(u),
+}));
+
+
 const cfg: HttpConnectorConfig = {
   name: "buscar_producto",
   description: "Busca un producto por nombre",

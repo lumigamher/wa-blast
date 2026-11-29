@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { agentTools } from "@/lib/db/schema";
 import { agendarCita } from "./builtin/agendar-cita";
@@ -60,13 +60,21 @@ export const DESPLAZADAS_POR_TIENDA = [
   "enviar_qr_pago",
 ] as const;
 
+/**
+ * Herramientas base que la pantalla Herramientas muestra ENCENDIDAS por defecto:
+ * sin fila en agent_tools cuentan como encendidas; una fila con enabled=false las apaga.
+ */
+export const BUILTIN_ENCENDIDAS_POR_DEFECTO = ["calcular_total", "escalar_a_humano", "recopilar_datos"] as const;
+
 export async function resolveTools(db: DB, orgId: string): Promise<AgentTool[]> {
-  const rows = await db
-    .select()
-    .from(agentTools)
-    .where(and(eq(agentTools.orgId, orgId), eq(agentTools.enabled, true)));
+  const todas = await db.select().from(agentTools).where(eq(agentTools.orgId, orgId));
+  const rows = todas.filter((r) => r.enabled);
 
   const tools: AgentTool[] = [];
+  const builtinConFila = new Set(todas.filter((r) => r.type === "builtin").map((r) => r.key));
+  for (const key of BUILTIN_ENCENDIDAS_POR_DEFECTO) {
+    if (!builtinConFila.has(key) && BUILTIN_TOOLS[key]) tools.push(BUILTIN_TOOLS[key]);
+  }
   for (const row of rows) {
     if (row.type === "builtin") {
       const t = BUILTIN_TOOLS[row.key];

@@ -124,7 +124,7 @@ describe("runAgentTurn", () => {
     // 1) Debe enviar el mensaje de handoff al cliente
     expect(sender).toHaveBeenCalledWith({
       to: "+57300",
-      body: "Permíteme un momento 🙏 Un compañero del equipo continúa contigo enseguida para ayudarte.",
+      body: "Permíteme un momento. Un compañero del equipo continúa contigo enseguida para ayudarte.",
       replyTo: "w1",
     });
     // 2) Debe registrar el mensaje saliente
@@ -312,8 +312,116 @@ describe("runAgentTurn", () => {
     // Debe persistir el mensaje en la BD
     const out = await db.select().from(messages).where(eq(messages.conversationId, "c1"));
     expect(out.some((m) => m.direction === "out" && m.body === "ya te atienden")).toBe(true);
-    // NO debe registrar run (error path es silencioso)
+    // Ahora deja nota con el motivo, pausa la IA y registra un run de error
+    const notes = await db.select().from(conversationNotes).where(eq(conversationNotes.conversationId, "c1"));
+    expect(notes[0]?.body).toContain("Configuración › IA");
+    const [conv] = await db.select().from(conversations).where(eq(conversations.id, "c1"));
+    expect(conv.agentPaused).toBe(true);
     const runs = await db.select().from(agentRuns).where(eq(agentRuns.orgId, "o1"));
-    expect(runs).toHaveLength(0);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe("error");
+  });
+
+  describe("errores transitorios y reintentos", () => {
+    const fallaCon = (status?: number, msg = "boom") => ({
+      chat: async () => {
+        throw Object.assign(new Error(msg), status ? { status } : {});
+      },
+    });
+
+    it("429 con intentos restantes: relanza para que la cola reintente, sin avisar ni pausar", async () => {
+      const { db } = makeTestDb();
+      await seed(db);
+      const sender = vi.fn(async () => ({ wamid: "x" }));
+      await expect(
+        runAgentTurn(db, "o1", "c1", { provider: fallaCon(429), sender, to: "+57300", attempt: 1, maxAttempts: 3 }),
+      ).rejects.toThrow("boom");
+      expect(sender).not.toHaveBeenCalled();
+      const [conv] = await db.select().from(conversations).where(eq(conversations.id, "c1"));
+      expect(conv.agentPaused).toBe(false);
+    });
+
+    it("transitorio en el último intento: handoff", async () => {
+      const { db } = makeTestDb();
+      await seed(db);
+      const sender = vi.fn(async () => ({ wamid: "x" }));
+      await runAgentTurn(db, "o1", "c1", { provider: fallaCon(503), sender, to: "+57300", attempt: 3, maxAttempts: 3 });
+      expect(sender).toHaveBeenCalledWith({ to: "+57300", body: "ya te atienden", replyTo: "w1" });
+      const [conv] = await db.select().from(conversations).where(eq(conversations.id, "c1"));
+      expect(conv.agentPaused).toBe(true);
+    });
+
+    it("error permanente (401): handoff aunque queden intentos", async () => {
+      const { db } = makeTestDb();
+      await seed(db);
+      const sender = vi.fn(async () => ({ wamid: "x" }));
+      await runAgentTurn(db, "o1", "c1", { provider: fallaCon(401), sender, to: "+57300", attempt: 1, maxAttempts: 3 });
+      const [conv] = await db.select().from(conversations).where(eq(conversations.id, "c1"));
+      expect(conv.agentPaused).toBe(true);
+    });
+
+    it("si ya se envió algo al cliente en el turno no reintenta (evita duplicar)", async () => {
+      const { db } = makeTestDb();
+      await seed(db);
+      // Una herramienta ya le escribió al cliente en este turno.
+      const provider = {
+        chat: async () => {
+          await db.insert(messages).values({ id: "tool-out", conversationId: "c1", orgId: "o1", direction: "out", wamid: "wt", type: "image", body: null, createdAt: new Date() });
+          throw Object.assign(new Error("se cayó"), { status: 500 });
+        },
+      };
+      const sender = vi.fn(async () => ({ wamid: "x" }));
+      await runAgentTurn(db, "o1", "c1", { provider, sender, to: "+57300", attempt: 1, maxAttempts: 3 });
+      const [conv] = await db.select().from(conversations).where(eq(conversations.id, "c1"));
+      expect(conv.agentPaused).toBe(true);
+    });
+
+    it("sin datos de intento (simulador, tests) no reintenta", async () => {
+      const { db } = makeTestDb();
+      await seed(db);
+      const sender = vi.fn(async () => ({ wamid: "x" }));
+      await runAgentTurn(db, "o1", "c1", { provider: fallaCon(429), sender, to: "+57300" });
+      const [conv] = await db.select().from(conversations).where(eq(conversations.id, "c1"));
+      expect(conv.agentPaused).toBe(true);
+    });
+  });
+
+  it("modelo que responde vacío: handoff con motivo, run en error", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const provider = makeFakeProvider([{ text: "   ", toolCalls: [], usage: { promptTokens: 1, completionTokens: 0 } }]);
+    const sender = vi.fn(async () => ({ wamid: "x" }));
+    await runAgentTurn(db, "o1", "c1", { provider, sender, to: "+57300" });
+    expect(sender).toHaveBeenCalledWith({ to: "+57300", body: "ya te atienden", replyTo: "w1" });
+    const notes = await db.select().from(conversationNotes).where(eq(conversationNotes.conversationId, "c1"));
+    expect(notes[0].body).toContain("respondió vacío");
+    const runs = await db.select().from(agentRuns).where(eq(agentRuns.orgId, "o1"));
+    expect(runs[0].status).toBe("error");
+    expect(runs[0].errorMessage).toContain("vacío");
+  });
+
+  it("el modelo ve un marcador cuando el cliente manda una foto sin texto", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.insert(messages).values({ id: "img1", conversationId: "c1", orgId: "o1", direction: "in", wamid: "wi", type: "image", body: null, createdAt: new Date(Date.now() + 5000) });
+    let visto: unknown[] = [];
+    const base = makeFakeProvider([{ text: "Veo tu foto", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { visto = input.messages; return base.chat(input); } };
+    await runAgentTurn(db, "o1", "c1", { provider, sender: vi.fn(async () => ({ wamid: "o" })), to: "+57300" });
+    expect(visto).toContainEqual({ role: "user", content: "[El cliente envió una foto]" });
+  });
+
+  it("mensajes con el mismo segundo conservan el orden de inserción en el historial", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const t = new Date(Math.floor(Date.now() / 1000) * 1000 + 5000);
+    for (const [id, body] of [["z1", "uno"], ["z2", "dos"], ["z3", "tres"]] as const) {
+      await db.insert(messages).values({ id, conversationId: "c1", orgId: "o1", direction: "in", wamid: `w-${id}`, type: "text", body, createdAt: t });
+    }
+    let visto: { content?: unknown }[] = [];
+    const base = makeFakeProvider([{ text: "ok", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { visto = input.messages; return base.chat(input); } };
+    await runAgentTurn(db, "o1", "c1", { provider, sender: vi.fn(async () => ({ wamid: "o" })), to: "+57300" });
+    expect(visto.map((m) => m.content).slice(-3)).toEqual(["uno", "dos", "tres"]);
   });
 });

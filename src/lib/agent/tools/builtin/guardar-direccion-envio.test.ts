@@ -62,4 +62,35 @@ describe("guardar_direccion_envio", () => {
     );
     expect(res.ok).toBe(false);
   });
+
+  const dir = { destinatario: "Ana", telefono: "3001112233", departamento: "C", ciudad: "Bogotá", direccion: "Cra 1" };
+  const ctx = () => ({ db, orgId: "o1", conversationId: "c1" });
+
+  it("con cotización persistida ignora el precio que inventa el modelo", async () => {
+    await db.update(orders).set({ shippingQuoteJson: JSON.stringify({ carrier: "Envia", priceCop: 12000, deliveryDays: 3 }) });
+    await guardarDireccionEnvio.run({ ...dir, transportadora: "Envia", precioEnvioCop: 100 }, ctx());
+    const q = JSON.parse((await getLatestOrderForConversation(db, "o1", "c1"))!.shippingQuoteJson as string);
+    expect(q.priceCop).toBe(12000);
+  });
+
+  it("elige entre las opciones cotizadas por transportadora", async () => {
+    await db.update(orders).set({
+      shippingQuoteJson: JSON.stringify({
+        carrier: "Envia", priceCop: 12000,
+        opciones: [
+          { carrier: "Envia", priceCop: 12000, deliveryDays: 4 },
+          { carrier: "Interrapidisimo", priceCop: 18000, deliveryDays: 2 },
+        ],
+      }),
+    });
+    await guardarDireccionEnvio.run({ ...dir, transportadora: "interrapidisimo", precioEnvioCop: 1 }, ctx());
+    const q = JSON.parse((await getLatestOrderForConversation(db, "o1", "c1"))!.shippingQuoteJson as string);
+    expect(q).toMatchObject({ carrier: "Interrapidisimo", priceCop: 18000, deliveryDays: 2 });
+  });
+
+  it("sin cotización previa usa el valor recibido", async () => {
+    await guardarDireccionEnvio.run({ ...dir, transportadora: "Envia", precioEnvioCop: 9000 }, ctx());
+    const q = JSON.parse((await getLatestOrderForConversation(db, "o1", "c1"))!.shippingQuoteJson as string);
+    expect(q.priceCop).toBe(9000);
+  });
 });

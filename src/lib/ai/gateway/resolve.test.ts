@@ -127,4 +127,14 @@ describe("gateway resolve", () => {
     const r = await resolveChatProvider(db, "o1");
     expect(r).toEqual({ ok: false, error: expect.stringMatching(/no es de Anthropic.*Configuración › IA/) });
   });
+  it("custom: si la base guardada ya no es pública (antes de cada uso) no arma el cliente", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await saveGatewayConfig(db, "o1", { chatProvider: "custom", chatModel: "mi-modelo", customKey: "k", customBaseUrl: "https://8.8.8.8/v1" });
+    expect((await resolveChatProvider(db, "o1")).ok).toBe(true);
+    // Alguien (o un cambio de DNS/BD) deja una base interna: se rechaza al resolver.
+    await db.update(aiGateway).set({ customBaseUrl: "https://169.254.169.254/v1" });
+    const r = await resolveChatProvider(db, "o1");
+    expect(r.ok).toBe(false);
+  });
 });

@@ -84,4 +84,15 @@ describe("gateway config", () => {
     await saveGatewayConfig(db, "o1", { chatProvider: "anthropic", chatModel: "claude-sonnet-4-6", fallbackModel: "" });
     expect(await getGatewayConfig(db, "o1")).toMatchObject({ chatProvider: "anthropic", chatModel: "claude-sonnet-4-6", fallbackModel: null });
   });
+
+  it("customBaseUrl: rechaza http, IPs privadas y metadata; deja guardar una https pública", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    for (const customBaseUrl of ["http://api.ejemplo.com/v1", "https://169.254.169.254/v1", "https://127.0.0.1:8080/v1", "https://[::1]/v1"]) {
+      await expect(saveGatewayConfig(db, "o1", { customBaseUrl })).rejects.toThrow();
+    }
+    expect(await getGatewayConfig(db, "o1")).toBeNull();
+    await saveGatewayConfig(db, "o1", { customBaseUrl: "https://8.8.8.8/v1" });
+    expect((await getGatewayConfig(db, "o1"))?.customBaseUrl).toBe("https://8.8.8.8/v1");
+  });
 });

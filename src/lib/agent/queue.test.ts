@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
 import { agentJobs, conversations, organization } from "@/lib/db/schema";
 import {
+  AGENT_LOCK_MS,
   __resetQueue,
   type AgentJob,
   claimAgentJob,
@@ -51,7 +52,7 @@ describe("cola durable del agente", () => {
     expect(runTurn).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
     expect(runTurn).toHaveBeenCalledTimes(1);
-    expect(runTurn).toHaveBeenCalledWith(db, job);
+    expect(runTurn).toHaveBeenCalledWith(db, expect.objectContaining(job));
     // Turno exitoso: el job se borra.
     expect(jobRow(db, "c1")).toBeUndefined();
   });
@@ -75,12 +76,12 @@ describe("cola durable del agente", () => {
     expect(await claimAgentJob(db, "c1", new Date(t0))).toBeNull();
     const claimed = await claimAgentJob(db, "c1", new Date(t0 + 1000));
     expect(claimed?.attempts).toBe(1);
-    expect(claimed?.lockedUntil?.getTime()).toBe(t0 + 1000 + 600_000);
+    expect(claimed?.lockedUntil?.getTime()).toBe(t0 + 1000 + AGENT_LOCK_MS);
     expect(await claimAgentJob(db, "c1", new Date(t0 + 2000))).toBeNull();
     // A los 3 min el lock sigue vigente (antes vencía ahí y duplicaba turnos).
     expect(await claimAgentJob(db, "c1", new Date(t0 + 1000 + 180_001))).toBeNull();
     // Lock vencido: se puede volver a reclamar.
-    const again = await claimAgentJob(db, "c1", new Date(t0 + 1000 + 600_001));
+    const again = await claimAgentJob(db, "c1", new Date(t0 + 1000 + AGENT_LOCK_MS + 1));
     expect(again?.attempts).toBe(2);
   });
 
@@ -163,12 +164,12 @@ describe("cola durable del agente", () => {
     const n = await sweepAgentJobs(db, new Date(), { runTurn });
     expect(n).toBe(2);
     await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(2));
-    expect(runTurn).toHaveBeenCalledWith(db, { orgId: "o1", conversationId: "c1", recipient: "+57300" });
-    expect(runTurn).toHaveBeenCalledWith(db, {
+    expect(runTurn).toHaveBeenCalledWith(db, expect.objectContaining({ orgId: "o1", conversationId: "c1", recipient: "+57300" }));
+    expect(runTurn).toHaveBeenCalledWith(db, expect.objectContaining({
       orgId: "o2",
       conversationId: "c3",
       recipient: { phone: null, bsuid: "bsuid-9" },
-    });
+    }));
     expect(jobRow(db, "c2")).toBeDefined();
   });
 });

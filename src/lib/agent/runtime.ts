@@ -47,7 +47,8 @@ export async function runAgentLoop(input: {
     usage.completionTokens += res.usage.completionTokens;
 
     if (res.toolCalls.length === 0) {
-      return { reply: res.text ?? "", status: "ok", steps, usage };
+      // Texto vacío = sin respuesta (null): turn.ts decide si es un fallo.
+      return { reply: res.text && res.text.trim() ? res.text : null, status: "ok", steps, usage };
     }
 
     messages.push({ role: "assistant", content: res.text, toolCalls: res.toolCalls });

@@ -58,7 +58,23 @@ describe("tool registry", () => {
       configJson: "{}",
       createdAt: new Date(),
     });
-    expect(await resolveTools(db, "o2")).toHaveLength(0);
+    // Solo quedan las tres base encendidas por defecto; la desconocida se ignora.
+    expect((await resolveTools(db, "o2")).map((t) => t.name).sort()).toEqual(["calcular_total", "escalar_a_humano", "recopilar_datos"]);
+  });
+
+  it("sin filas, escalar_a_humano, calcular_total y recopilar_datos existen (como muestra la pantalla)", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o3", name: "o3", slug: "o3", createdAt: new Date() });
+    expect((await resolveTools(db, "o3")).map((t) => t.name).sort()).toEqual(["calcular_total", "escalar_a_humano", "recopilar_datos"]);
+  });
+
+  it("una fila con enabled=false apaga la base; solo esa", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o4", name: "o4", slug: "o4", createdAt: new Date() });
+    await db.insert(agentTools).values({
+      id: randomUUID(), orgId: "o4", type: "builtin", key: "escalar_a_humano", enabled: false, configJson: "{}", createdAt: new Date(),
+    });
+    expect((await resolveTools(db, "o4")).map((t) => t.name).sort()).toEqual(["calcular_total", "recopilar_datos"]);
   });
 
   it("con cobrar_en_tienda quita las herramientas del flujo de pedidos viejo", async () => {
@@ -88,7 +104,7 @@ describe("tool registry", () => {
     );
 
     const names = (await resolveTools(db, "o1")).map((t) => t.name).sort();
-    expect(names).toEqual([...tienda].sort());
+    expect(names).toEqual([...tienda, "recopilar_datos"].sort());
   });
 
   it("sin cobrar_en_tienda deja el flujo de pedidos viejo", async () => {
@@ -106,7 +122,7 @@ describe("tool registry", () => {
       })),
     );
     const names = (await resolveTools(db, "o1")).map((t) => t.name).sort();
-    expect(names).toEqual(["crear_pedido", "generar_link_pago"]);
+    expect(names).toEqual(["calcular_total", "crear_pedido", "escalar_a_humano", "generar_link_pago", "recopilar_datos"]);
   });
 });
 

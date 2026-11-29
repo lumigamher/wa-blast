@@ -45,11 +45,11 @@ describe("recopilar_datos", () => {
 
     expect(r.ok).toBe(true);
     if (r.ok) {
-      expect(r.data).toEqual({ guardados: ["nombre", "segmento"] });
+      expect(r.data).toEqual({ guardados: ["nombre"], ignorados: ["segmento"] });
     }
 
     const [c] = await db.select().from(contacts).where(and(eq(contacts.id, "ct1"), eq(contacts.orgId, "o1")));
     expect(c.name).toBe("Ana");
-    expect(JSON.parse(c.dataJson)).toMatchObject({ segmento: "mayorista" });
+    expect(JSON.parse(c.dataJson ?? "{}")).not.toHaveProperty("segmento");
   });
 });

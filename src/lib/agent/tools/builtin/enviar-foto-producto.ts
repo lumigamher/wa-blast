@@ -1,3 +1,4 @@
+import { assertPublicUrl } from "@/lib/security/assert-public-url";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
@@ -32,6 +33,8 @@ export function buildCaption(
   return full.length > 1024 ? full.slice(0, 1021) + "…" : full;
 }
 
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+
 async function fetchImageBytes(
   db: DB,
   orgId: string,
@@ -59,9 +62,12 @@ async function fetchImageBytes(
 
   // Fetch from external URL
   try {
-    const res = await fetch(url);
+    await assertPublicUrl(url);
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return null;
+    if (Number(res.headers.get("content-length") ?? 0) > MAX_IMAGE_BYTES) return null;
     const bytes = await res.arrayBuffer();
+    if (bytes.byteLength > MAX_IMAGE_BYTES) return null;
     const mime = res.headers.get("content-type") ?? "image/jpeg";
     return { bytes, mime };
   } catch {

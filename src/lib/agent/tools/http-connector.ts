@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertPublicUrl, readTextLimited } from "@/lib/security/assert-public-url";
 import type { AgentTool, ToolResult } from "./types";
 
 export type HttpParam = {
@@ -108,14 +109,16 @@ export function makeHttpTool(cfg: HttpConnectorConfig): AgentTool {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
+        await assertPublicUrl(url);
         const res = await fetch(url, {
           method: cfg.method,
           headers,
           body: hasBody ? JSON.stringify(body) : undefined,
+          redirect: "error",
           signal: controller.signal,
         });
         if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-        const json = await res.json();
+        const json = JSON.parse(await readTextLimited(res, 1_000_000));
         return { ok: true, data: pick(json, cfg.responseMapping) };
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : "error de red" };

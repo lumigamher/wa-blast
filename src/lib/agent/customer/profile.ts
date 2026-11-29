@@ -18,6 +18,22 @@ const KNOWN: Record<string, "name" | "city" | "email" | "company" | "birthday" |
   notes: "notes",
 };
 
+export function esClaveConocida(k: string): boolean {
+  return k.trim().toLowerCase() in KNOWN;
+}
+
+/** Largo máximo por campo (nombre 80, notas 300...). */
+const MAX_LEN: Record<string, number> = { name: 80, city: 80, email: 120, company: 120, birthday: 40, notes: 300 };
+
+/** Quita saltos de línea y caracteres de control, colapsa espacios y recorta. */
+export function limpiarDato(raw: unknown, max: number): string {
+  const t = String(raw)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.length > max ? t.slice(0, max).trimEnd() : t;
+}
+
 export async function saveContactFacts(
   db: DB,
   orgId: string,
@@ -31,23 +47,17 @@ export async function saveContactFacts(
   if (!c) return;
 
   const set: Record<string, unknown> = {};
-  let data: Record<string, unknown> = {};
-  try {
-    data = JSON.parse(c.dataJson ?? "{}");
-  } catch {
-    data = {};
-  }
 
   for (const [k, raw] of Object.entries(campos)) {
-    const v = String(raw).trim();
+    // Solo las claves que el código espera: nada de claves arbitrarias que luego se inyectan al prompt.
+    const col = KNOWN[k.trim().toLowerCase()];
+    if (!col) continue;
+    const v = limpiarDato(raw, MAX_LEN[col]);
     if (!v) continue;
-    const key = k.trim().toLowerCase();
-    const col = KNOWN[key];
-    if (col) set[col] = v;
-    else data[key] = v;
+    set[col] = v;
   }
 
-  set.dataJson = JSON.stringify(data);
+  if (Object.keys(set).length === 0) return;
   await db
     .update(contacts)
     .set(set)
@@ -73,11 +83,11 @@ export async function buildCustomerProfile(
 
   const lines: string[] = [];
   const datos = [
-    c.name && `nombre: ${c.name}`,
-    c.city && `ciudad: ${c.city}`,
-    c.email && `email: ${c.email}`,
-    c.company && `empresa: ${c.company}`,
-    c.notes && `notas: ${c.notes}`,
+    c.name && `nombre: ${limpiarDato(c.name, MAX_LEN.name)}`,
+    c.city && `ciudad: ${limpiarDato(c.city, MAX_LEN.city)}`,
+    c.email && `email: ${limpiarDato(c.email, MAX_LEN.email)}`,
+    c.company && `empresa: ${limpiarDato(c.company, MAX_LEN.company)}`,
+    c.notes && `notas: ${limpiarDato(c.notes, MAX_LEN.notes)}`,
   ].filter(Boolean) as string[];
 
   let data: Record<string, unknown> = {};
@@ -87,7 +97,7 @@ export async function buildCustomerProfile(
     data = {};
   }
 
-  for (const [k, v] of Object.entries(data)) datos.push(`${k}: ${v}`);
+  for (const [k, v] of Object.entries(data)) datos.push(`${limpiarDato(k, 40)}: ${limpiarDato(v, 120)}`);
   if (datos.length) lines.push("Cliente: " + datos.join(" · "));
 
   const ords = await db

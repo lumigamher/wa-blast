@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeHttpCatalog } from "./http";
 
+vi.mock("@/lib/security/assert-public-url", async (orig) => ({
+  ...(await orig<typeof import("@/lib/security/assert-public-url")>()),
+  assertPublicUrl: async (u: string) => new URL(u),
+}));
+
+
 describe("http catalog", () => {
   it("search mapea array de productos", async () => {
     const fetchMock = vi

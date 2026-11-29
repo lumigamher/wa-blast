@@ -1,5 +1,8 @@
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Sin red en tests: los dominios resuelven a una IP pública.
+vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }));
 import { makeTestDb } from "@/lib/db/test-db";
 import { agentTools, organization } from "@/lib/db/schema";
 import { setAgentTool, updateAgentConfig, saveCalendar, saveCatalog, addProduct, deleteProduct, listProducts, countProducts, setProductAvailable, setProductsAvailable, upsertProductBySku } from "./admin";
@@ -244,5 +247,13 @@ describe("agent admin helpers", () => {
     await org(db);
     await expect(upsertProductBySku(db, "o1", { name: " ", priceCop: 1 })).rejects.toThrow(/nombre/i);
     await expect(upsertProductBySku(db, "o1", { name: "X", priceCop: -5 })).rejects.toThrow(/precio/i);
+  });
+  it("saveCatalog http rechaza URLs internas (SSRF)", async () => {
+    const { db } = makeTestDb();
+    await org(db);
+    for (const url of ["http://169.254.169.254/latest", "https://127.0.0.1/api", "https://10.0.0.5/x", "ftp://x.com"]) {
+      await expect(saveCatalog(db, "o1", { provider: "http", credentials: {}, config: { url } })).rejects.toThrow();
+    }
+    expect(await getCatalogConfig(db, "o1")).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, count, desc, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { orders, conversations, contacts } from "@/lib/db/schema";
 import type { CatalogProvider } from "@/lib/agent/integrations/catalog/types";
@@ -52,11 +52,6 @@ export type CreateOrderResult = {
   totalCop: number;
   items: ResolvedOrderItem[];
 };
-
-async function nextOrderNumber(db: DB, orgId: string): Promise<number> {
-  const [r] = await db.select({ max: sql<number>`coalesce(max(${orders.numero}), 0)` }).from(orders).where(eq(orders.orgId, orgId));
-  return (r?.max ?? 0) + 1;
-}
 
 export async function createOrder(
   db: DB,
@@ -116,7 +111,6 @@ export async function createOrder(
 
   // Crear nuevo pedido
   const orderId = randomUUID();
-  const numero = await nextOrderNumber(db, input.orgId);
   const now = new Date();
 
   // Herencia de dirección: si el contacto ya dio dirección en un pedido anterior,
@@ -138,16 +132,29 @@ export async function createOrder(
     inheritedAddressJson = prev?.addr ?? null;
   }
 
-  await db.insert(orders).values({
-    id: orderId,
-    orgId: input.orgId,
-    conversationId: input.conversationId ?? null,
-    contactId: input.contactId ?? null,
-    itemsJson: JSON.stringify(resolvedItems),
-    totalCop,
-    numero,
-    createdAt: now,
-    ...(inheritedAddressJson ? { shippingAddressJson: inheritedAddressJson } : {}),
+  // El número (max+1) y el insert van en la misma transacción síncrona: dos pedidos a la vez
+  // no sacan el mismo número. Pendiente (sin migración): índice único (org_id, numero).
+  const numero = db.transaction((tx) => {
+    const r = tx
+      .select({ max: sql<number>`coalesce(max(${orders.numero}), 0)` })
+      .from(orders)
+      .where(eq(orders.orgId, input.orgId))
+      .get();
+    const n = (r?.max ?? 0) + 1;
+    tx.insert(orders)
+      .values({
+        id: orderId,
+        orgId: input.orgId,
+        conversationId: input.conversationId ?? null,
+        contactId: input.contactId ?? null,
+        itemsJson: JSON.stringify(resolvedItems),
+        totalCop,
+        numero: n,
+        createdAt: now,
+        ...(inheritedAddressJson ? { shippingAddressJson: inheritedAddressJson } : {}),
+      })
+      .run();
+    return n;
   });
 
   return {
@@ -200,10 +207,20 @@ function parseShippingCity(json: string | null): string | null {
 export async function listOrders(
   db: DB,
   orgId: string,
-  opts: { status?: OrderStatus; limit?: number; offset?: number } = {},
+  opts: {
+    status?: OrderStatus;
+    limit?: number;
+    offset?: number;
+    /** "no": sin despachar; "si": despachados (con `dispatchedSince`, solo desde esa fecha). */
+    dispatched?: "si" | "no";
+    dispatchedSince?: Date;
+  } = {},
 ): Promise<OrderListItem[]> {
   const conds = [eq(orders.orgId, orgId)];
   if (opts.status) conds.push(eq(orders.status, opts.status));
+  if (opts.dispatched === "no") conds.push(isNull(orders.dispatchedAt));
+  if (opts.dispatched === "si") conds.push(isNotNull(orders.dispatchedAt));
+  if (opts.dispatchedSince) conds.push(gte(orders.dispatchedAt, opts.dispatchedSince));
   const base = db
     .select({
       id: orders.id,
@@ -320,11 +337,18 @@ async function existe(db: DB, orgId: string, id: string): Promise<boolean> {
   return !!r;
 }
 
+/** Pedido que el cliente ya pagó en la tienda: solo la tienda lo devuelve o cancela (reembolso). */
+export const PAGADO_EN_TIENDA = "Este pedido lo pagó el cliente en la tienda; gestiona el reembolso desde la tienda";
+
+const noPagadoEnTienda = or(ne(orders.status, "pagado"), isNull(orders.medusaOrderId));
+
 export async function updateOrderStatus(db: DB, orgId: string, id: string, status: OrderStatus): Promise<void> {
   if (!ORDER_STATUSES.includes(status)) throw new Error("Estado inválido");
   const base = and(eq(orders.id, id), eq(orders.orgId, orgId));
   if (status !== "pagado") {
-    await db.update(orders).set({ status }).where(base);
+    // Volver a pendiente/confirmado o cancelar un pedido ya pagado en la tienda no se permite.
+    const hecho = await db.update(orders).set({ status }).where(and(base, noPagadoEnTienda)).returning({ id: orders.id });
+    if (!hecho.length && (await existe(db, orgId, id))) throw new Error(PAGADO_EN_TIENDA);
     return;
   }
   const hecho = await db.update(orders).set({ status }).where(and(base, noEsperaPagoTienda)).returning({ id: orders.id });
@@ -344,4 +368,44 @@ export async function setOrderDispatched(db: DB, orgId: string, id: string, disp
     .where(and(base, noEsperaPagoTienda))
     .returning({ id: orders.id });
   if (!hecho.length && (await existe(db, orgId, id))) throw new Error(COBRO_LO_CONFIRMA_LA_TIENDA);
+}
+
+// ── Tablero ──────────────────────────────────────────────────────────────────
+
+export type BoardData = {
+  columns: Record<"nuevos" | "confirmados" | "pagados" | "despachados", OrderListItem[]>;
+  cancelados: OrderListItem[];
+  todayCount: number;
+  todayTotalCop: number;
+};
+
+const DISPATCHED_WINDOW_MS = 48 * 3600 * 1000;
+const CANCELADOS_VISIBLES = 100;
+
+/** Inicio del día de hoy en Colombia (UTC-5, sin horario de verano), como instante. */
+export function inicioDiaColombia(ahora = new Date()): Date {
+  const co = new Date(ahora.getTime() - 5 * 3600 * 1000);
+  return new Date(Date.UTC(co.getUTCFullYear(), co.getUTCMonth(), co.getUTCDate(), 5, 0, 0));
+}
+
+/** Datos del tablero: columnas abiertas sin límite, despachados de 48 h y "Hoy" calculado en SQL. */
+export async function getBoardData(db: DB, orgId: string, ahora = new Date()): Promise<BoardData> {
+  const desde = new Date(ahora.getTime() - DISPATCHED_WINDOW_MS);
+  const [nuevos, confirmados, pagados, despachados, cancelados] = await Promise.all([
+    listOrders(db, orgId, { status: "pendiente" }),
+    listOrders(db, orgId, { status: "confirmado" }),
+    listOrders(db, orgId, { status: "pagado", dispatched: "no" }),
+    listOrders(db, orgId, { status: "pagado", dispatched: "si", dispatchedSince: desde }),
+    listOrders(db, orgId, { status: "cancelado", limit: CANCELADOS_VISIBLES }),
+  ]);
+  const [hoy] = await db
+    .select({ n: sql<number>`count(*)`, total: sql<number>`coalesce(sum(${orders.totalCop}), 0)` })
+    .from(orders)
+    .where(and(eq(orders.orgId, orgId), ne(orders.status, "cancelado"), gte(orders.createdAt, inicioDiaColombia(ahora))));
+  return {
+    columns: { nuevos, confirmados, pagados, despachados },
+    cancelados,
+    todayCount: Number(hoy?.n ?? 0),
+    todayTotalCop: Number(hoy?.total ?? 0),
+  };
 }

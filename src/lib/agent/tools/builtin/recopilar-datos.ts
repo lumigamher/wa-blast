@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { conversations } from "@/lib/db/schema";
-import { saveContactFacts } from "@/lib/agent/customer/profile";
+import { esClaveConocida, saveContactFacts } from "@/lib/agent/customer/profile";
 import type { AgentTool } from "../types";
 
 const schema = z.object({
@@ -11,7 +11,7 @@ const schema = z.object({
 export const recopilarDatos: AgentTool = {
   name: "recopilar_datos",
   description:
-    "Guarda en la ficha del cliente los datos que proporcione (nombre, ciudad, email, empresa, o cualquier dato útil como preferencias o segmento).",
+    "Guarda en la ficha del cliente los datos que proporcione (solo estas claves: nombre, ciudad, email, empresa, cumpleanos, notas; las demás se descartan). Los valores son texto corto en una línea.",
   paramsSchema: schema,
   jsonSchema: {
     type: "object",
@@ -25,6 +25,9 @@ export const recopilarDatos: AgentTool = {
       .from(conversations)
       .where(and(eq(conversations.id, ctx.conversationId), eq(conversations.orgId, ctx.orgId)));
     if (conv?.contactId) await saveContactFacts(ctx.db, ctx.orgId, conv.contactId, campos);
-    return { ok: true, data: { guardados: Object.keys(campos) } };
+    const claves = Object.keys(campos);
+    const guardados = claves.filter(esClaveConocida);
+    const ignorados = claves.filter((k) => !esClaveConocida(k));
+    return { ok: true, data: ignorados.length ? { guardados, ignorados } : { guardados } };
   },
 };

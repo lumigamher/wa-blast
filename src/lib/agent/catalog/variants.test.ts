@@ -84,4 +84,13 @@ describe("variants", () => {
     expect((await listVariants(db, "o1", productId)).length).toBe(1);
     expect((await listVariants(db, "o2", productId)).length).toBe(0);
   });
+
+  it("addVariant rechaza un producto de otra org y no inserta nada", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.insert(organization).values({ id: "o2", name: "o2", slug: "o2", createdAt: new Date() });
+    await expect(addVariant(db, "o2", "p1", { label: "Roja" })).rejects.toThrow(/Producto no encontrado/);
+    expect(await listVariants(db, "o1", "p1")).toHaveLength(0);
+    await expect(addVariant(db, "o1", "no-existe", { label: "X" })).rejects.toThrow();
+  });
 });

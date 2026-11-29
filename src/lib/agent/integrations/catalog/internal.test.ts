@@ -129,4 +129,43 @@ describe("internal catalog", () => {
     expect(prod?.images?.[1].label).toBe("Variant A Image");
     expect(prod?.images?.[1].variantId).toBe("v1");
   });
+
+  it("busca por palabras en cualquier orden y exige todas", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o3", name: "o3", slug: "o3", createdAt: new Date() });
+    await db.insert(products).values([
+      { id: "c1", orgId: "o3", name: "Camiseta Roja Talla M", priceCop: 40000, available: true, createdAt: new Date() },
+      { id: "c2", orgId: "o3", name: "Camiseta Azul Talla M", priceCop: 40000, available: true, createdAt: new Date() },
+      { id: "c3", orgId: "o3", name: "Descuento 50% verano", priceCop: 1000, available: true, createdAt: new Date() },
+      { id: "c4", orgId: "o3", name: "Descuento 500 verano", priceCop: 1000, available: true, createdAt: new Date() },
+      { id: "c5", orgId: "o3", name: "Kit a_b", priceCop: 1000, available: true, createdAt: new Date() },
+      { id: "c6", orgId: "o3", name: "Kit axb", priceCop: 1000, available: true, createdAt: new Date() },
+    ]);
+    const cat = makeInternalCatalog(db, "o3");
+    expect((await cat.search({ query: "camiseta roja" })).map((p) => p.id)).toEqual(["c1"]);
+    expect((await cat.search({ query: "roja   camiseta" })).map((p) => p.id)).toEqual(["c1"]);
+    expect((await cat.search({ query: "camiseta talla m" })).map((p) => p.id).sort()).toEqual(["c1", "c2"]);
+    // % y _ son literales, no comodines
+    expect((await cat.search({ query: "50%" })).map((p) => p.id)).toEqual(["c3"]);
+    expect((await cat.search({ query: "a_b" })).map((p) => p.id)).toEqual(["c5"]);
+    expect(await cat.search({ query: "   " })).toEqual([]);
+    expect((await cat.search({ query: "%" })).map((p) => p.id)).toEqual(["c3"]); // solo el que contiene un % literal
+  });
+
+  it("carga variantes e imágenes de varios productos sin mezclarlos", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o4", name: "o4", slug: "o4", createdAt: new Date() });
+    await db.insert(products).values([
+      { id: "x1", orgId: "o4", name: "Taza A", priceCop: 100, available: true, createdAt: new Date() },
+      { id: "x2", orgId: "o4", name: "Taza B", priceCop: 200, available: true, createdAt: new Date() },
+    ]);
+    await db.insert(productVariants).values([
+      { id: "xv1", productId: "x1", orgId: "o4", label: "Roja", createdAt: new Date() },
+      { id: "xv2", productId: "x2", orgId: "o4", label: "Azul", createdAt: new Date() },
+    ]);
+    const res = await makeInternalCatalog(db, "o4").search({ query: "taza" });
+    const byId = Object.fromEntries(res.map((p) => [p.id, p]));
+    expect(byId.x1.variants?.map((v) => v.label)).toEqual(["Roja"]);
+    expect(byId.x2.variants?.map((v) => v.label)).toEqual(["Azul"]);
+  });
 });

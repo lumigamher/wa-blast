@@ -6,6 +6,7 @@ import { saveAgentConfig } from "./config";
 import { getCalendarConfig, saveCalendarConfig } from "./integrations/calendar/config";
 import { getCatalogConfig, saveCatalogConfig } from "./integrations/catalog/config";
 import { saveShippingConfig, type ShippingConfig } from "./integrations/shipping/config";
+import { assertPublicUrl } from "@/lib/security/assert-public-url";
 import { BUILTIN_TOOLS } from "./tools/registry";
 
 type ConfigInput = {
@@ -17,7 +18,6 @@ type ConfigInput = {
   temperature?: number;
   fallbackMessage?: string;
   monthlyCostCapCop?: number | null;
-  advancedMode?: boolean;
   templateId?: string | null;
   checkoutFlowId?: string | null;
   typingIndicator?: boolean;
@@ -26,18 +26,32 @@ type ConfigInput = {
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
+const CONFIG_KEYS = [
+  "enabled", "name", "systemPrompt", "provider", "model", "temperature", "fallbackMessage",
+  "monthlyCostCapCop", "templateId", "checkoutFlowId", "typingIndicator", "readReceipts",
+] as const;
+
 export async function updateAgentConfig(db: DB, orgId: string, input: ConfigInput): Promise<void> {
-  const patch: ConfigInput = { ...input };
-  if (input.provider && input.provider !== "openai" && input.provider !== "anthropic") {
+  // Lista blanca: nada que no esté aquí (orgId, maxStepsPerTurn...) llega a la base.
+  const src = input as Record<string, unknown>;
+  const patch: Record<string, unknown> = {};
+  for (const k of CONFIG_KEYS) if (k in src && src[k] !== undefined) patch[k] = src[k];
+  if (patch.provider !== undefined && patch.provider !== "openai" && patch.provider !== "anthropic") {
     delete patch.provider;
   }
-  if (typeof input.temperature === "number") patch.temperature = clamp(input.temperature, 0, 1);
-  if (typeof input.name === "string") patch.name = input.name.slice(0, 80);
-  // Llega de un server action sin validar: solo se guarda si es booleano de verdad.
-  for (const k of ["typingIndicator", "readReceipts"] as const) {
+  if (typeof patch.temperature === "number") patch.temperature = clamp(patch.temperature, 0, 1);
+  else delete patch.temperature;
+  if (typeof patch.name === "string") patch.name = patch.name.slice(0, 80);
+  // Llega de un server action: solo se guarda si es booleano de verdad.
+  for (const k of ["enabled", "typingIndicator", "readReceipts"] as const) {
     if (k in patch && typeof patch[k] !== "boolean") delete patch[k];
   }
-  await saveAgentConfig(db, orgId, patch);
+  // Tope mensual: entero >= 1; null, 0 o inválido = sin tope.
+  if ("monthlyCostCapCop" in patch) {
+    const v = patch.monthlyCostCapCop;
+    patch.monthlyCostCapCop = typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null;
+  }
+  await saveAgentConfig(db, orgId, patch as ConfigInput);
 }
 
 export async function setAgentTool(db: DB, orgId: string, key: string, enabled: boolean): Promise<void> {
@@ -88,6 +102,8 @@ export type CatalogInput = {
 
 export async function saveCatalog(db: DB, orgId: string, input: CatalogInput): Promise<void> {
   if (!["internal", "http", "shopify", "medusa"].includes(input.provider)) throw new Error("Provider inválido");
+  // SSRF: el catálogo HTTP solo puede apuntar a https público.
+  if (input.provider === "http") await assertPublicUrl(String(input.config?.url ?? ""));
   // Si dejan credenciales vacías, conserva las guardadas (no re-pegar secretos).
   let credentials = input.credentials;
   if (Object.keys(credentials).length === 0) {

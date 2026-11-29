@@ -190,6 +190,13 @@ export const cotizarEnvio: AgentTool = {
         priceCop: barata.priceCop,
         deliveryDays: barata.deliveryDays ?? null,
         ciudadDestino,
+        // Todas las opciones cotizadas: guardar_direccion_envio elige entre ellas por transportadora.
+        opciones: quotes.map((q) => ({
+          carrier: q.carrier,
+          service: q.service,
+          priceCop: q.priceCop,
+          deliveryDays: q.deliveryDays ?? null,
+        })),
       }),
     });
     return {
