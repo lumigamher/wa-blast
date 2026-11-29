@@ -175,12 +175,16 @@ El pedido muestra en el panel de Lula el link "Ver en Medusa".
 
 ## Respuestas a las preguntas abiertas
 
-Luis respondió «genial» sin escoger entre las opciones, así que Claude tomó la decisión en cada caso. Luis puede cambiarlas antes de empezar a construir.
+1 y 2 las confirmó Luis. La 3 es la propuesta de Claude y Luis la está revisando.
 
-1. **Transportadora: la elige el cliente**, como en /pagar de la vitrina. El cobro va en dos pasos:
+1. **Transportadora: la elige el cliente en el chat (Luis, 28-nov)**, como en /pagar de la vitrina. El cobro va en dos pasos:
    - `opciones_envio_tienda` recibe la dirección y devuelve las opciones con su precio. Las muestra la herramienta, no el modelo.
    - `cobrar_en_tienda` recibe el `id` de la opción elegida.
 
    Si hay una sola opción, se aplica directo y no se pregunta.
-2. **Confirmación del pago: sin plantilla de Meta por ahora.** El link vence a las 2 horas y casi siempre se paga a los pocos minutos del último mensaje, con la ventana de 24 horas abierta. Si la ventana ya se cerró, no se manda nada por WhatsApp: basta el correo de Medusa, y queda una nota interna en la conversación.
+2. **Confirmación del pago (Luis, 28-nov): sí lleva plantilla.**
+   - Con la ventana de 24 horas abierta, la confirmación sale como texto libre.
+   - Con la ventana cerrada, sale la plantilla `pedido_pagado` (categoría utilidad), con el cuerpo «Hola {{1}}, recibimos tu pago de {{2}}. Tu pedido en luladev es el #{{3}} y ya lo estamos alistando.».
+   - Si la plantilla no está aprobada, queda una nota interna y basta el correo de Medusa.
+   - **Sección «Plantillas de la tienda»** en Configuración › Meta de Lula: muestra las plantillas que necesita el cobro de la tienda y el estado de cada una en la línea conectada (aprobada, pendiente, rechazada, falta), con un botón «Crear las que faltan». Hoy la tienda está en una línea de prueba, y al conectar la línea real se vuelve a pulsar allá. Reutiliza `createTemplate` de `src/lib/meta/graph.ts`, y el nombre y el idioma de la plantilla están en una sola lista en el código.
 3. **`crear_pedido` se oculta en orgs con catálogo Medusa.** Todo pedido pasa por el link. La tienda no tiene contraentrega. Si el cliente quiere pagar en efectivo o por Bre-B, el agente lo manda a luladev.com con `enviar_checkout`, que ya existe.
