@@ -173,8 +173,14 @@ El pedido muestra en el panel de Lula el link "Ver en Medusa".
 - Cómo se compara "lo mismo" para reutilizar un link vivo (items + dirección + envío).
 - Pruebas: unitarias de la herramienta con un Medusa simulado, de la ruta del webhook (firma, idempotencia, total distinto) y del suscriptor. Al final, una prueba real con un producto barato.
 
-## Preguntas abiertas para Luis
+## Respuestas a las preguntas abiertas
 
-1. Transportadora: ¿la elige el cliente en el chat entre las que devuelve Envia, o Lula toma siempre la más barata?
-2. Confirmación del pago por WhatsApp: si pasaron más de 24 horas desde el último mensaje del cliente, hace falta una plantilla aprobada por Meta. ¿Se crea, o en ese caso basta el correo de Medusa?
-3. `crear_pedido` en luladev: ¿se oculta del todo (todo pedido pasa por el link) o se deja para contraentrega o efectivo?
+Luis respondió «genial» sin escoger entre las opciones, así que Claude tomó la decisión en cada caso. Luis puede cambiarlas antes de empezar a construir.
+
+1. **Transportadora: la elige el cliente**, como en /pagar de la vitrina. El cobro va en dos pasos:
+   - `opciones_envio_tienda` recibe la dirección y devuelve las opciones con su precio. Las muestra la herramienta, no el modelo.
+   - `cobrar_en_tienda` recibe el `id` de la opción elegida.
+
+   Si hay una sola opción, se aplica directo y no se pregunta.
+2. **Confirmación del pago: sin plantilla de Meta por ahora.** El link vence a las 2 horas y casi siempre se paga a los pocos minutos del último mensaje, con la ventana de 24 horas abierta. Si la ventana ya se cerró, no se manda nada por WhatsApp: basta el correo de Medusa, y queda una nota interna en la conversación.
+3. **`crear_pedido` se oculta en orgs con catálogo Medusa.** Todo pedido pasa por el link. La tienda no tiene contraentrega. Si el cliente quiere pagar en efectivo o por Bre-B, el agente lo manda a luladev.com con `enviar_checkout`, que ya existe.
