@@ -206,3 +206,52 @@ describe("getOrder / updateOrderStatus / setOrderDispatched", () => {
     expect((await getOrder(db, "o1", "ord1"))?.dispatchedAt).toBeNull();
   });
 });
+
+describe("cobro de la tienda sin pedido de Medusa: el pago lo confirma la tienda", () => {
+  const MSG = "Este cobro lo confirma la tienda cuando llega el pago";
+  async function montar(extra: Partial<typeof orders.$inferInsert> = {}) {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await db.insert(orders).values({
+      id: "t1",
+      orgId: "o1",
+      itemsJson: "[]",
+      totalCop: 77700,
+      status: "pendiente",
+      paymentMethod: "efipay_tienda",
+      medusaCartId: "cart_1",
+      createdAt: new Date(),
+      ...extra,
+    });
+    return db;
+  }
+
+  it("no se marca pagado a mano; confirmado y cancelado sí", async () => {
+    const db = await montar();
+    await expect(updateOrderStatus(db, "o1", "t1", "pagado")).rejects.toThrow(MSG);
+    expect((await getOrder(db, "o1", "t1"))?.status).toBe("pendiente");
+    await updateOrderStatus(db, "o1", "t1", "confirmado");
+    expect((await getOrder(db, "o1", "t1"))?.status).toBe("confirmado");
+    await updateOrderStatus(db, "o1", "t1", "cancelado");
+    expect((await getOrder(db, "o1", "t1"))?.status).toBe("cancelado");
+  });
+
+  it("no se despacha a mano, pero deshacer un despacho sí se deja", async () => {
+    const db = await montar({ dispatchedAt: new Date() });
+    await expect(setOrderDispatched(db, "o1", "t1", true)).rejects.toThrow(MSG);
+    await setOrderDispatched(db, "o1", "t1", false);
+    expect((await getOrder(db, "o1", "t1"))?.dispatchedAt).toBeNull();
+    await expect(setOrderDispatched(db, "o1", "t1", true)).rejects.toThrow(MSG);
+    expect((await getOrder(db, "o1", "t1"))?.dispatchedAt).toBeNull();
+  });
+
+  it("con pedido de Medusa ya se puede marcar pagado y despachar", async () => {
+    const db = await montar({ medusaOrderId: "order_1" });
+    await updateOrderStatus(db, "o1", "t1", "pagado");
+    await setOrderDispatched(db, "o1", "t1", true);
+    const o = await getOrder(db, "o1", "t1");
+    expect(o?.status).toBe("pagado");
+    expect(o?.dispatchedAt).toBeTruthy();
+  });
+});
+

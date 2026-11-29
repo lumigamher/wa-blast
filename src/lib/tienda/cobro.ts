@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { conversations, orders } from "@/lib/db/schema";
 import { env } from "@/lib/env";
@@ -97,8 +97,9 @@ async function tienda(ctx: ToolContext): Promise<MedusaStore> {
 }
 
 /**
- * El pedido de la tienda en curso: tiene bolsa, Medusa aún no lo cerró y no está cancelado.
- * El tablero puede pasarlo a confirmado, pagado o devolverlo a nuevo: sigue siendo el mismo cobro.
+ * El pedido de la tienda en curso: tiene bolsa, Medusa aún no lo cerró, está pendiente o
+ * confirmado y nadie lo despachó. Uno marcado pagado o despachado a mano no se reutiliza:
+ * reescribir su bolsa y abrirle otro link sería cobrarlo otra vez.
  */
 export async function pedidoActivo(ctx: ToolContext): Promise<Pedido | null> {
   const [p] = await ctx.db
@@ -110,7 +111,8 @@ export async function pedidoActivo(ctx: ToolContext): Promise<Pedido | null> {
         eq(orders.conversationId, ctx.conversationId),
         isNotNull(orders.medusaCartId),
         isNull(orders.medusaOrderId),
-        ne(orders.status, "cancelado"),
+        inArray(orders.status, ["pendiente", "confirmado"]),
+        isNull(orders.dispatchedAt),
       ),
     )
     .orderBy(desc(orders.createdAt))
@@ -269,8 +271,8 @@ export async function prepararBolsa(
 }
 
 /**
- * El pedido de la tienda de esta conversación que Medusa aún no cerró. `activo`: además no
- * está cancelado (para cobrar); sin eso solo se reenvía un link que todavía vive.
+ * El pedido de la tienda de esta conversación que Medusa aún no cerró. `activo`: además está
+ * en curso como en `pedidoActivo` (para cobrar); sin eso solo se reenvía un link que todavía vive.
  */
 async function pedidoDeTienda(
   ctx: ToolContext,
@@ -287,7 +289,8 @@ async function pedidoDeTienda(
         eq(orders.conversationId, ctx.conversationId),
       ),
     );
-  if (!p?.medusaCartId || p.medusaOrderId || (activo && p.status === "cancelado"))
+  const enCurso = (p?.status === "pendiente" || p?.status === "confirmado") && !p.dispatchedAt;
+  if (!p?.medusaCartId || p.medusaOrderId || (activo && !enCurso))
     throw new ErrorTienda("No hay un pedido de la tienda pendiente en esta conversación.", false);
   return { ...p, medusaCartId: p.medusaCartId };
 }

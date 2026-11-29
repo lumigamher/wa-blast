@@ -42,12 +42,21 @@ function formatCop(n: number): string {
   return `$${n.toLocaleString("es-CO")}`;
 }
 
+/** Cobro de la tienda sin pedido de Medusa: el pago (y con él el despacho) lo confirma Medusa. */
+const esperaPagoDeTienda = (o: Pick<OrderListItem, "paymentMethod" | "medusaOrderId">) =>
+  o.paymentMethod === "efipay_tienda" && !o.medusaOrderId;
+const SOLO_LA_TIENDA = "Este cobro lo confirma la tienda cuando llega el pago";
+
+/** A Pagados o Despachados no se suelta un cobro de la tienda que aún no se pagó. */
+const columnaBloqueada = (o: OrderListItem | undefined, to: BoardColumnKey) =>
+  !!o && esperaPagoDeTienda(o) && (to === "pagados" || to === "despachados");
+
 /**
  * Acción primaria de siguiente paso para un pedido, según su columna. Un cobro de la tienda
  * no se confirma ni se marca pagado a mano: lo marca el pago de Medusa.
  */
 function nextStep(col: BoardColumnKey, order: OrderListItem): { label: string; icon: typeof CheckIcon } | null {
-  const esperaPagoTienda = order.paymentMethod === "efipay_tienda" && !order.medusaOrderId;
+  const esperaPagoTienda = esperaPagoDeTienda(order);
   if (esperaPagoTienda && (col === "nuevos" || col === "confirmados")) return null;
   if (col === "nuevos") return { label: "Confirmar", icon: CheckIcon };
   if (col === "confirmados") return { label: "Marcar pagado", icon: CreditCardIcon };
@@ -245,6 +254,10 @@ export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
     if (from === to) return;
     const order = data.columns[from].find((o) => o.id === id);
     if (!order) return;
+    if (columnaBloqueada(order, to)) {
+      toast.error(SOLO_LA_TIENDA);
+      return;
+    }
     setAdvancingId(id);
     startTransition(async () => {
       let res: { ok: true } | { error: string };
@@ -359,7 +372,8 @@ export function OrdersBoard({ initial }: { initial: OrdersBoardData }) {
                   <div
                     key={c.key}
                     onDragOver={(e) => {
-                      if (dragging && dragging.from !== c.key) {
+                      const arrastrado = dragging && data.columns[dragging.from].find((o) => o.id === dragging.id);
+                      if (dragging && dragging.from !== c.key && !columnaBloqueada(arrastrado || undefined, c.key)) {
                         e.preventDefault();
                         e.dataTransfer.dropEffect = "move";
                         if (dragOver !== c.key) setDragOver(c.key);

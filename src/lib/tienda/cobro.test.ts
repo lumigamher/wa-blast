@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
 import { conversations, orders, organization } from "@/lib/db/schema";
 import { type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "./medusa-store";
-import { cancelarCobrosVencidos, prepararBolsa } from "./cobro";
+import { cancelarCobrosVencidos, pedidoActivo, prepararBolsa } from "./cobro";
 
 vi.mock("./medusa-store", async (original) => ({
   ...(await original<typeof import("./medusa-store")>()),
@@ -98,6 +98,39 @@ describe("cancelarCobrosVencidos con el tablero de por medio", () => {
     expect(await estado("confirmado")).toBe("cancelado");
     expect(await estado("conPedido")).toBe("pendiente");
     expect(await estado("pagadoTablero")).toBe("pagado");
+  });
+});
+
+describe("pedidoActivo", () => {
+  it("solo toma pendientes o confirmados sin pedido de Medusa ni despacho", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await db.insert(conversations).values({
+      id: "c1",
+      orgId: "o1",
+      phone: "+573001234567",
+      lastMessageAt: new Date(),
+      unreadCount: 0,
+      createdAt: new Date(),
+    });
+    const ctx = { db, orgId: "o1", conversationId: "c1" };
+    const base = { orgId: "o1", conversationId: "c1", paymentMethod: "efipay_tienda", medusaCartId: "cart_x" };
+    let t = 0;
+    const fila = async (id: string, extra: Partial<typeof orders.$inferInsert>) => {
+      t += 1;
+      await db.insert(orders).values({ ...base, id, status: "pendiente", createdAt: new Date(1_800_000_000_000 + t * 1000), ...extra });
+    };
+
+    await fila("pendiente", {});
+    expect((await pedidoActivo(ctx))?.id).toBe("pendiente");
+    await fila("confirmado", { status: "confirmado" });
+    expect((await pedidoActivo(ctx))?.id).toBe("confirmado");
+    // Marcados a mano en el tablero: reutilizarlos sería cobrarlos otra vez.
+    await fila("pagadoAMano", { status: "pagado" });
+    await fila("despachadoAMano", { status: "confirmado", dispatchedAt: new Date() });
+    await fila("cancelado", { status: "cancelado" });
+    await fila("conPedido", { medusaOrderId: "order_1" });
+    expect((await pedidoActivo(ctx))?.id).toBe("confirmado");
   });
 });
 

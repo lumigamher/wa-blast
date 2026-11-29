@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, count, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { orders, conversations, contacts } from "@/lib/db/schema";
 import type { CatalogProvider } from "@/lib/agent/integrations/catalog/types";
@@ -304,14 +304,44 @@ export async function getOrder(db: DB, orgId: string, id: string) {
   return { ...row.order, phone: row.phone, contactName: row.contactName, city: row.city, numero: row.order.numero };
 }
 
+/** Un cobro de la tienda solo lo da por pagado el aviso de Medusa: a mano no. */
+export const COBRO_LO_CONFIRMA_LA_TIENDA = "Este cobro lo confirma la tienda cuando llega el pago";
+
+// Fila que no es un cobro de la tienda esperando el pago de Medusa. Va en el WHERE para que
+// el aviso de Medusa y el clic del tablero no se pisen.
+const noEsperaPagoTienda = or(
+  isNull(orders.paymentMethod),
+  ne(orders.paymentMethod, "efipay_tienda"),
+  isNotNull(orders.medusaOrderId),
+);
+
+async function existe(db: DB, orgId: string, id: string): Promise<boolean> {
+  const [r] = await db.select({ id: orders.id }).from(orders).where(and(eq(orders.id, id), eq(orders.orgId, orgId)));
+  return !!r;
+}
+
 export async function updateOrderStatus(db: DB, orgId: string, id: string, status: OrderStatus): Promise<void> {
   if (!ORDER_STATUSES.includes(status)) throw new Error("Estado inválido");
-  await db.update(orders).set({ status }).where(and(eq(orders.id, id), eq(orders.orgId, orgId)));
+  const base = and(eq(orders.id, id), eq(orders.orgId, orgId));
+  if (status !== "pagado") {
+    await db.update(orders).set({ status }).where(base);
+    return;
+  }
+  const hecho = await db.update(orders).set({ status }).where(and(base, noEsperaPagoTienda)).returning({ id: orders.id });
+  if (!hecho.length && (await existe(db, orgId, id))) throw new Error(COBRO_LO_CONFIRMA_LA_TIENDA);
 }
 
 export async function setOrderDispatched(db: DB, orgId: string, id: string, dispatched: boolean): Promise<void> {
-  await db
+  const base = and(eq(orders.id, id), eq(orders.orgId, orgId));
+  // Deshacer un despacho siempre se deja; despachar un cobro de la tienda sin pago, no.
+  if (!dispatched) {
+    await db.update(orders).set({ dispatchedAt: null }).where(base);
+    return;
+  }
+  const hecho = await db
     .update(orders)
-    .set({ dispatchedAt: dispatched ? new Date() : null })
-    .where(and(eq(orders.id, id), eq(orders.orgId, orgId)));
+    .set({ dispatchedAt: new Date() })
+    .where(and(base, noEsperaPagoTienda))
+    .returning({ id: orders.id });
+  if (!hecho.length && (await existe(db, orgId, id))) throw new Error(COBRO_LO_CONFIRMA_LA_TIENDA);
 }
