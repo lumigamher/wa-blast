@@ -8,6 +8,7 @@ import {
   CheckIcon,
   CopyIcon,
   CreditCardIcon,
+  ExternalLinkIcon,
   MapPinIcon,
   MessageSquareIcon,
   PhoneIcon,
@@ -21,7 +22,13 @@ import { updateOrderStatusAction, setOrderDispatchedAction } from "../../actions
 import type { OrderStatus } from "@/lib/agent/catalog/orders";
 
 type Address = { destinatario?: string; telefono?: string; departamento?: string; ciudad?: string; direccion?: string; barrio?: string; indicaciones?: string };
-type Quote = { carrier?: string; priceCop?: number | null; deliveryDays?: number | null };
+type Quote = {
+  carrier?: string;
+  priceCop?: number | null;
+  deliveryDays?: number | null;
+  /** Solo en cobros de la tienda: la guía que mandó Medusa al despachar. */
+  guia?: { numero: string; url: string | null; transportadora: string | null } | null;
+};
 type Item = { nombre: string; cantidad: number; subtotal: number; precioUnitario: number; variantLabel?: string; imageUrl?: string };
 
 const STEPS = [
@@ -46,6 +53,8 @@ export function OrderDetail({
   totalCop,
   paymentMethod,
   medusaOrderId,
+  medusaOrderUrl,
+  medusaDisplayId,
   comprobanteMediaId,
   contactName,
   phone,
@@ -63,6 +72,8 @@ export function OrderDetail({
   totalCop: number;
   paymentMethod: string | null;
   medusaOrderId: string | null;
+  medusaOrderUrl: string | null;
+  medusaDisplayId: number | null;
   comprobanteMediaId: string | null;
   contactName: string | null;
   phone: string | null;
@@ -248,6 +259,18 @@ export function OrderDetail({
               )}
               <span className="capitalize">{paymentMethod ?? "Pago"}</span>
             </div>
+            {medusaOrderUrl && (
+              <a
+                href={medusaOrderUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Ver el pedido${medusaDisplayId != null ? ` #${medusaDisplayId}` : ""} en Medusa (se abre en otra pestaña)`}
+                className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+                Ver en Medusa{medusaDisplayId != null ? ` #${medusaDisplayId}` : ""}
+              </a>
+            )}
             {comprobanteMediaId && (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -301,6 +324,26 @@ export function OrderDetail({
                 <span className="font-medium tabular-nums">
                   {quote.priceCop != null ? fmt(quote.priceCop) : "por definir"}
                 </span>
+              </div>
+            )}
+            {quote?.guia && (
+              <div className="flex items-center justify-between gap-2 border-t pt-2 text-xs">
+                <span className="text-muted-foreground">
+                  Guía{quote.guia.transportadora ? ` · ${quote.guia.transportadora}` : ""}
+                </span>
+                {quote.guia.url ? (
+                  <a
+                    href={quote.guia.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Rastrear la guía ${quote.guia.numero} (se abre en otra pestaña)`}
+                    className="font-medium tabular-nums underline underline-offset-2"
+                  >
+                    {quote.guia.numero}
+                  </a>
+                ) : (
+                  <span className="font-medium tabular-nums">{quote.guia.numero}</span>
+                )}
               </div>
             )}
           </div>
