@@ -175,7 +175,7 @@ El pedido muestra en el panel de Lula el link "Ver en Medusa".
 
 ## Respuestas a las preguntas abiertas
 
-1 y 2 las confirmó Luis. La 3 es la propuesta de Claude y Luis la está revisando.
+Las tres las confirmó Luis el 28-nov. La 3 queda por la sincronización: un pedido de `crear_pedido` no tendría su par en Medusa.
 
 1. **Transportadora: la elige el cliente en el chat (Luis, 28-nov)**, como en /pagar de la vitrina. El cobro va en dos pasos:
    - `opciones_envio_tienda` recibe la dirección y devuelve las opciones con su precio. Las muestra la herramienta, no el modelo.
@@ -188,3 +188,13 @@ El pedido muestra en el panel de Lula el link "Ver en Medusa".
    - Si la plantilla no está aprobada, queda una nota interna y basta el correo de Medusa.
    - **Sección «Plantillas de la tienda»** en Configuración › Meta de Lula: muestra las plantillas que necesita el cobro de la tienda y el estado de cada una en la línea conectada (aprobada, pendiente, rechazada, falta), con un botón «Crear las que faltan». Hoy la tienda está en una línea de prueba, y al conectar la línea real se vuelve a pulsar allá. Reutiliza `createTemplate` de `src/lib/meta/graph.ts`, y el nombre y el idioma de la plantilla están en una sola lista en el código.
 3. **`crear_pedido` se oculta en orgs con catálogo Medusa.** Todo pedido pasa por el link. La tienda no tiene contraentrega. Si el cliente quiere pagar en efectivo o por Bre-B, el agente lo manda a luladev.com con `enviar_checkout`, que ya existe.
+
+## Sincronización Lula ↔ Medusa (Luis, 28-nov: «que lo que crea Lula se vea en las dos partes»)
+
+- **Lula → Medusa:** el pedido se crea en Medusa al pagar (sección 4). La metadata de la bolsa lleva además `lula_conversacion_url` (`{LULA_URL}/inbox/{conversacionId}`), así que en el admin de Medusa se ve de dónde vino y se abre el chat. Mientras no se paga, en Medusa es solo una bolsa, no un pedido, y los pendientes se ven solo en Lula.
+- **Medusa → Lula, el mismo webhook firmado con un campo `tipo`:**
+  - `"pagado"` (`order.placed`): lo de la sección 4.
+  - `"cancelado"` (`order.canceled`): el pedido de Lula pasa a `cancelado` y queda una nota interna. Al cliente no se le escribe, porque eso lo hace una persona.
+  - `"despachado"` (`shipment.created`): el pedido de Lula guarda `dispatchedAt` y la guía (`labels[0].tracking_number` y `tracking_url`) en `shippingQuoteJson.guia`. Al cliente le llega «Tu pedido #{{displayId}} ya salió con {{transportadora}}. Guía: {{numero}}{{, link}}» como texto dentro de 24 h, o con la plantilla `pedido_despachado` fuera de ellas.
+- **Plantilla `pedido_despachado`** (es, UTILITY): `Hola {{1}}, tu pedido en luladev #{{2}} ya salió. Guía: {{3}}.`, con ejemplo `["Laura","1234","240012345678"]`. Va en la misma lista de «Plantillas de la tienda».
+- Cada aviso marca en la metadata del pedido de Medusa `lula_avisado_<tipo>_at`, y el trabajo de reintento cubre los tres tipos.
