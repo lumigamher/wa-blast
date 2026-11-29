@@ -196,5 +196,5 @@ Las tres las confirmó Luis el 28-nov. La 3 queda por la sincronización: un ped
   - `"pagado"` (`order.placed`): lo de la sección 4.
   - `"cancelado"` (`order.canceled`): el pedido de Lula pasa a `cancelado` y queda una nota interna. Al cliente no se le escribe, porque eso lo hace una persona.
   - `"despachado"` (`shipment.created`): el pedido de Lula guarda `dispatchedAt` y la guía (`labels[0].tracking_number` y `tracking_url`) en `shippingQuoteJson.guia`. Al cliente le llega «Tu pedido #{{displayId}} ya salió con {{transportadora}}. Guía: {{numero}}{{, link}}» como texto dentro de 24 h, o con la plantilla `pedido_despachado` fuera de ellas.
-- **Plantilla `pedido_despachado`** (es, UTILITY): `Hola {{1}}, tu pedido en luladev #{{2}} ya salió. Guía: {{3}}.`, con ejemplo `["Laura","1234","240012345678"]`. Va en la misma lista de «Plantillas de la tienda».
+- **Plantilla `pedido_despachado`** (es, UTILITY): `Hola {{1}}, tu pedido en luladev #{{2}} ya salió con la guía {{3}}. Si tienes alguna duda, responde este mensaje.`, con ejemplo `["Laura","1234","240012345678"]`. Va en la misma lista de «Plantillas de la tienda».
 - Cada aviso marca en la metadata del pedido de Medusa `lula_avisado_<tipo>_at`, y el trabajo de reintento cubre los tres tipos.

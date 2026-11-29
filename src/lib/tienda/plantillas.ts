@@ -13,7 +13,7 @@ export const CUERPO_PEDIDO_PAGADO =
 export const PLANTILLA_PEDIDO_DESPACHADO = "pedido_despachado";
 
 /** Cuerpo de `pedido_despachado`: {{1}} nombre, {{2}} número de pedido, {{3}} número de guía. */
-export const CUERPO_PEDIDO_DESPACHADO = "Hola {{1}}, tu pedido en luladev #{{2}} ya salió. Guía: {{3}}.";
+export const CUERPO_PEDIDO_DESPACHADO = "Hola {{1}}, tu pedido en luladev #{{2}} ya salió con la guía {{3}}. Si tienes alguna duda, responde este mensaje.";
 
 export const PLANTILLAS_TIENDA: CreateTemplateInput[] = [
   {

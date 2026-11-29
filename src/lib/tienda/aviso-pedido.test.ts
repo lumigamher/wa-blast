@@ -322,7 +322,7 @@ describe("atenderAvisoPedido: cancelado y despachado", () => {
       ],
     });
     const salientes = await db.select().from(messages).where(eq(messages.direction, "out"));
-    expect(salientes.map((m) => m.body)).toEqual(["Hola Laura, tu pedido en luladev #1234 ya salió. Guía: 240012345678."]);
+    expect(salientes.map((m) => m.body)).toEqual(["Hola Laura, tu pedido en luladev #1234 ya salió con la guía 240012345678. Si tienes alguna duda, responde este mensaje."]);
   });
 
   it("despachado con la plantilla rechazada deja nota con la guía", async () => {

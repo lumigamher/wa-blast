@@ -88,8 +88,18 @@ describe("plantillas de la tienda", () => {
     expect(cuerpo.language).toBe("es");
     expect(cuerpo.category).toBe("UTILITY");
     expect(PLANTILLAS_TIENDA.find((p) => p.name === "pedido_despachado")?.body).toEqual({
-      text: "Hola {{1}}, tu pedido en luladev #{{2}} ya salió. Guía: {{3}}.",
+      text: "Hola {{1}}, tu pedido en luladev #{{2}} ya salió con la guía {{3}}. Si tienes alguna duda, responde este mensaje.",
       example: ["Laura", "1234", "240012345678"],
     });
+  });
+});
+
+describe("reglas de Meta para las plantillas de la tienda", () => {
+  it("ningún cuerpo empieza ni termina con una variable", () => {
+    for (const p of PLANTILLAS_TIENDA) {
+      const texto = p.body.text.trim();
+      expect(texto, p.name).not.toMatch(/^\{\{\d+\}\}/);
+      expect(texto, p.name).not.toMatch(/\{\{\d+\}\}[.!?…]?$/);
+    }
   });
 });
