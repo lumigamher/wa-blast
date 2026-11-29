@@ -16,6 +16,12 @@ async function getTestDb() {
 // Mock auth session
 vi.mock("@/lib/auth/session", () => ({
   requireOrg: vi.fn(async () => ({ orgId: "test-org", userId: "test-user" })),
+  requireOrgAdmin: vi.fn(async () => ({
+    ok: true,
+    orgId: "test-org",
+    role: "owner",
+    session: { user: { id: "test-user" } },
+  })),
 }));
 
 // Mock db client to use our single test instance

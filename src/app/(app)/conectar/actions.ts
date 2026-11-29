@@ -1,13 +1,14 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
-import { getOrgSettings } from "@/lib/org/settings";
+import { getOrgSettings, stampMetaVerified } from "@/lib/org/settings";
 import { db } from "@/lib/db/client";
 import { organizationSettings } from "@/lib/db/schema";
 import { credsFromSettings, getPhoneHealth } from "@/lib/meta/graph";
 import { sendTemplate } from "@/lib/meta/client";
 import { getOnboardingStatus, type OnboardingStatus } from "@/lib/onboarding/status";
-import { requireOrg } from "@/lib/auth/session";
+import { requireOrg, requireOrgAdmin } from "@/lib/auth/session";
+import { userSafeMessage } from "@/lib/auth/safe-error";
 import { env } from "@/lib/env";
 import { normalizePhone } from "@/lib/contacts/phone";
 import { eq } from "drizzle-orm";
@@ -18,24 +19,17 @@ export async function verifyMetaConnectionAction(): Promise<
   { ok: true; phone: string; name: string; quality: string } | { ok: false; message: string }
 > {
   try {
-    const { orgId } = await requireOrg();
-    const settings = await getOrgSettings(db, orgId);
-    const creds = credsFromSettings(settings);
+    const auth = await requireOrgAdmin();
+    if (!auth.ok) return { ok: false, message: auth.error };
+    const { orgId } = auth;
+    const creds = credsFromSettings(await getOrgSettings(db, orgId));
 
     if (!creds) {
       return { ok: false, message: "Primero guarda las credenciales." };
     }
 
     const health = await getPhoneHealth(creds);
-
-    // Stamp metaVerifiedAt
-    await db
-      .update(organizationSettings)
-      .set({
-        metaVerifiedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(organizationSettings.orgId, orgId));
+    await stampMetaVerified(db, orgId);
 
     return {
       ok: true,
@@ -44,14 +38,10 @@ export async function verifyMetaConnectionAction(): Promise<
       quality: health.quality_rating || "Sin calificación",
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes("401") || message.includes("Auth")) {
-      return {
-        ok: false,
-        message: "Meta rechazó el token. Verifica que sea el token permanente del System User.",
-      };
-    }
-    return { ok: false, message };
+    return {
+      ok: false,
+      message: userSafeMessage(error, "No se pudo verificar la conexión. Intenta de nuevo.", "verifyMetaConnection"),
+    };
   }
 }
 
@@ -59,9 +49,11 @@ export async function sendTestMessageAction(
   formData: FormData,
 ): Promise<{ ok: boolean; message: string }> {
   try {
-    const { orgId } = await requireOrg();
+    const auth = await requireOrgAdmin();
+    if (!auth.ok) return { ok: false, message: auth.error };
+    const { orgId } = auth;
     const settings = await getOrgSettings(db, orgId);
-    const phone = formData.get("phone") as string;
+    const phone = String(formData.get("phone") ?? "");
 
     // Validate E.164 format
     const defaultCountry = settings.defaultCountry || "CO";
@@ -95,7 +87,7 @@ export async function sendTestMessageAction(
     if ("error" in result) {
       return {
         ok: false,
-        message: `Meta: ${result.error.message}`,
+        message: userSafeMessage(new Error(result.error.message), "Meta no pudo enviar el mensaje de prueba. Revisa el número y tus credenciales.", "sendTestMessage"),
       };
     }
 
@@ -113,8 +105,7 @@ export async function sendTestMessageAction(
       message: "Revisa tu WhatsApp",
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, message };
+    return { ok: false, message: userSafeMessage(error, "No se pudo enviar el mensaje de prueba. Intenta de nuevo.", "sendTestMessage") };
   }
 }
 
@@ -124,7 +115,9 @@ export async function getOnboardingStatusAction(): Promise<OnboardingStatus> {
 }
 
 export async function ensureVerifyTokenAction(): Promise<{ url: string; token: string }> {
-  const { orgId } = await requireOrg();
+  const auth = await requireOrgAdmin();
+  if (!auth.ok) throw new Error(auth.error);
+  const { orgId } = auth;
   const settings = await getOrgSettings(db, orgId);
 
   let token = settings.metaVerifyToken;

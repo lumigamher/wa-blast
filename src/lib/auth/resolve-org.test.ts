@@ -49,3 +49,14 @@ describe("resolveOrgForUser", () => {
     expect(await resolveOrgForUser(db as never, "u1", null)).toBeNull();
   });
 });
+
+describe("resolveOrgForUser · orden determinista", () => {
+  it("sin org activa devuelve la membresía más antigua aunque se insertara después", async () => {
+    const db = seed();
+    db.insert(member).values([
+      { id: "m-nuevo", organizationId: "o2", userId: "u1", role: "member", createdAt: new Date("2026-06-01") },
+      { id: "m-viejo", organizationId: "o1", userId: "u1", role: "owner", createdAt: new Date("2026-01-01") },
+    ]).run();
+    expect(await resolveOrgForUser(db as never, "u1", null)).toBe("o1");
+  });
+});

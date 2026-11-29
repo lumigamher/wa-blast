@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckIcon, UsersIcon } from "lucide-react";
 import { authClient, useSession } from "@/lib/auth/client";
+import { loginHref } from "@/lib/auth/next-url";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -26,7 +27,7 @@ export default function AceptarInvitacionPage({ params }: { params: Promise<{ id
         return;
       }
       if (error) {
-        setError(error.message ?? "No pude aceptar la invitación (¿expiró o es de otro correo?)");
+        setError("No pude aceptar la invitación. Revisa que sea para este correo y que no haya vencido.");
         return;
       }
       // Activa la org recién aceptada para que el panel cargue sus datos.
@@ -57,7 +58,7 @@ export default function AceptarInvitacionPage({ params }: { params: Promise<{ id
                 Sesión iniciada como <b>{session.user.email}</b>. La invitación debe ser para este
                 mismo correo.
               </p>
-              {error && <p className="text-sm text-red-600">{error}</p>}
+              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               <Button onClick={accept} disabled={pending} className="w-full">
                 <CheckIcon className="size-4" />
                 {pending ? "Uniéndote…" : "Aceptar invitación"}
@@ -66,14 +67,14 @@ export default function AceptarInvitacionPage({ params }: { params: Promise<{ id
           ) : (
             <>
               <p className="text-sm text-muted-foreground">
-                Necesitas una cuenta con el correo invitado. Inicia sesión o regístrate y vuelve a
-                abrir el enlace del correo.
+                Necesitas una cuenta con el correo invitado. Inicia sesión o crea tu cuenta y volverás
+                a esta invitación.
               </p>
               <div className="flex gap-2">
-                <Link href="/login" className={buttonVariants({ variant: "outline", size: "sm" })}>
+                <Link href={loginHref(`/aceptar-invitacion/${id}`)} className={buttonVariants({ variant: "outline", size: "sm" })}>
                   Iniciar sesión
                 </Link>
-                <Link href="/signup" className={buttonVariants({ size: "sm" })}>
+                <Link href={`/signup?next=${encodeURIComponent(`/aceptar-invitacion/${id}`)}`} className={buttonVariants({ size: "sm" })}>
                   Crear cuenta
                 </Link>
               </div>

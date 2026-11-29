@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { GatewayProvider } from "@/lib/ai/gateway/config";
-import { formatContext, type ListedModel } from "@/lib/ai/gateway/list-models";
+import { formatContext, type ListedModel } from "@/lib/ai/gateway/list-models-shared";
 import { errorModeloCruzado, modeloDelProveedor } from "@/lib/ai/gateway/model-provider";
 import { listModelsAction, saveGatewayAction, testGatewayAction } from "./actions";
 
@@ -151,6 +151,7 @@ export function GatewayForm(props: {
                 <button
                   key={p.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setProvider(p.id);
                     // Un modelo de otro proveedor no sirve: se limpia para elegir uno de la lista nueva.
@@ -163,14 +164,14 @@ export function GatewayForm(props: {
                 >
                   <div className="flex items-center gap-2">
                     {active ? (
-                      <CheckCircle2Icon className="size-4 text-primary" />
+                      <CheckCircle2Icon aria-hidden="true" className="size-4 text-primary" />
                     ) : (
-                      <CircleIcon className="size-4 text-muted-foreground/40" />
+                      <CircleIcon aria-hidden="true" className="size-4 text-muted-foreground/40" />
                     )}
                     <span className="text-sm font-medium">{p.name}</span>
                   </div>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                       connected
                         ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400"
                         : "bg-muted text-muted-foreground"
@@ -200,7 +201,7 @@ export function GatewayForm(props: {
               <div className="flex items-center justify-between">
                 <Label htmlFor="apikey">API key</Label>
                 {keySaved && (
-                  <span className="text-[11px] text-muted-foreground">•••••••• guardada — escribe una nueva para reemplazarla</span>
+                  <span className="text-xs text-muted-foreground">•••••••• guardada — escribe una nueva para reemplazarla</span>
                 )}
               </div>
               <Input
@@ -212,7 +213,7 @@ export function GatewayForm(props: {
               />
             </div>
             {isOpenRouter && (
-              <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+              <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
                 <p>
                   <strong>Cupo de los modelos gratuitos:</strong> 20 mensajes por minuto y 50 al día. Sube a 1.000 al día si
                   compras al menos 10 USD de créditos en OpenRouter (una sola vez). Cada respuesta del agente puede gastar
@@ -287,7 +288,7 @@ export function GatewayForm(props: {
                 />
                 Solo modelos gratuitos ({freeCount})
               </label>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 Solo mostramos modelos que soportan herramientas; el agente las necesita para tomar pedidos.
               </span>
             </div>
@@ -295,13 +296,13 @@ export function GatewayForm(props: {
           {models && (
             <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
               {featured.length > 0 && (
-                <p className="pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{featuredLabel}</p>
+                <p className="pt-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{featuredLabel}</p>
               )}
               {featured.map((m) => (
                 <ModelRow key={m.id} m={m} selected={model === m.id} onSelect={() => setModel(m.id)} />
               ))}
               {others.length > 0 && (
-                <p className="pt-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Todos los modelos</p>
+                <p className="pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Todos los modelos</p>
               )}
               {others.map((m) => (
                 <ModelRow key={m.id} m={m} selected={model === m.id} onSelect={() => setModel(m.id)} />
@@ -327,7 +328,7 @@ export function GatewayForm(props: {
               onChange={(e) => setFallbackModel(e.target.value)}
               placeholder={isOpenRouter ? "nvidia/nemotron-3.5-lightning" : "gpt-5-mini"}
             />
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Si el modelo principal se queda sin cupo o falla, el agente reintenta una vez con este. Déjalo vacío para no
               usar respaldo.
             </p>
@@ -349,7 +350,7 @@ export function GatewayForm(props: {
             </Button>
           </div>
           {provider !== "openai" && (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               La base de conocimiento (documentos) usa OpenAI para buscar: conecta también una key de OpenAI si vas a usarla.
             </p>
           )}
@@ -363,6 +364,7 @@ function ModelRow({ m, selected, onSelect }: { m: ListedModel; selected: boolean
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={onSelect}
       className={`flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors ${
         selected ? "border-primary bg-primary/5" : "hover:bg-muted/50"
@@ -371,7 +373,7 @@ function ModelRow({ m, selected, onSelect }: { m: ListedModel; selected: boolean
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium">{m.label}</span>
-          {selected && <CheckCircle2Icon className="size-3.5 shrink-0 text-primary" />}
+          {selected && <CheckCircle2Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
         </div>
         {m.hint && <p className="truncate text-xs text-muted-foreground">{m.hint}</p>}
         {m.contextLength && (
@@ -381,12 +383,12 @@ function ModelRow({ m, selected, onSelect }: { m: ListedModel; selected: boolean
         )}
       </div>
       {m.free && (
-        <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
+        <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
           Gratis
         </span>
       )}
       {m.cost && (
-        <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">{m.cost}</span>
+        <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{m.cost}</span>
       )}
     </button>
   );

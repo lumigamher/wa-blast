@@ -21,6 +21,20 @@ export type DecryptedSettings = {
   defaultCountry: string;
 };
 
+/**
+ * Descifra un campo; si el valor está corrupto o la clave cambió devuelve null y
+ * deja el error en el log, en vez de tumbar el webhook o la bandeja de la org.
+ */
+function safeDecrypt(orgId: string, field: string, enc: string | null): string | null {
+  if (!enc) return null;
+  try {
+    return decrypt(enc);
+  } catch (e) {
+    console.error(`[org-settings] no se pudo descifrar ${field} de la org ${orgId}:`, e);
+    return null;
+  }
+}
+
 export async function getOrgSettings(db: DB, orgId: string): Promise<DecryptedSettings> {
   const [row] = await db.select().from(organizationSettings).where(eq(organizationSettings.orgId, orgId));
   if (!row) throw new Error(`No settings for org ${orgId}`);
@@ -29,8 +43,8 @@ export async function getOrgSettings(db: DB, orgId: string): Promise<DecryptedSe
     metaPhoneId: row.metaPhoneId,
     metaWabaId: row.metaWabaId,
     metaAppId: row.metaAppId,
-    metaAccessToken: row.metaAccessTokenEnc ? decrypt(row.metaAccessTokenEnc) : null,
-    metaAppSecret: row.metaAppSecretEnc ? decrypt(row.metaAppSecretEnc) : null,
+    metaAccessToken: safeDecrypt(orgId, "metaAccessToken", row.metaAccessTokenEnc),
+    metaAppSecret: safeDecrypt(orgId, "metaAppSecret", row.metaAppSecretEnc),
     metaVerifyToken: row.metaVerifyToken,
     metaVerifiedAt: row.metaVerifiedAt,
     webhookVerifiedAt: row.webhookVerifiedAt,
@@ -49,8 +63,9 @@ export async function saveMetaCreds(
     metaPhoneId: string;
     metaWabaId: string;
     metaAppId: string;
-    metaAccessToken: string;
-    metaAppSecret: string;
+    /** Vacío o ausente = conservar el que ya está guardado. */
+    metaAccessToken?: string;
+    metaAppSecret?: string;
     metaVerifyToken?: string;
   },
 ) {
@@ -58,11 +73,11 @@ export async function saveMetaCreds(
     metaPhoneId: input.metaPhoneId,
     metaWabaId: input.metaWabaId,
     metaAppId: input.metaAppId,
-    metaAccessTokenEnc: encrypt(input.metaAccessToken),
-    metaAppSecretEnc: encrypt(input.metaAppSecret),
     metaVerifiedAt: null,
     updatedAt: new Date(),
   };
+  if (input.metaAccessToken) update.metaAccessTokenEnc = encrypt(input.metaAccessToken);
+  if (input.metaAppSecret) update.metaAppSecretEnc = encrypt(input.metaAppSecret);
   if (input.metaVerifyToken) {
     update.metaVerifyToken = input.metaVerifyToken;
   }
@@ -97,4 +112,13 @@ export async function ensureVerifyToken(db: DB, orgId: string): Promise<string> 
     .set({ metaVerifyToken: token, updatedAt: new Date() })
     .where(eq(organizationSettings.orgId, orgId));
   return token;
+}
+
+/** Marca la conexión con Meta como probada con éxito (alimenta el checklist de onboarding). */
+export async function stampMetaVerified(db: DB, orgId: string) {
+  const now = new Date();
+  await db
+    .update(organizationSettings)
+    .set({ metaVerifiedAt: now, updatedAt: now })
+    .where(eq(organizationSettings.orgId, orgId));
 }

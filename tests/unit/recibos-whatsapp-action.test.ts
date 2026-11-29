@@ -10,7 +10,10 @@ async function getTestDb() {
   return testDb;
 }
 
-vi.mock("@/lib/auth/session", () => ({ requireOrg: vi.fn(async () => ({ orgId: "o1", userId: "u1" })) }));
+vi.mock("@/lib/auth/session", () => ({
+  requireOrg: vi.fn(async () => ({ orgId: "o1", userId: "u1" })),
+  requireOrgAdmin: vi.fn(async () => ({ ok: true, orgId: "o1", role: "owner", session: { user: { id: "u1" } } })),
+}));
 vi.mock("@/lib/db/client", async () => ({ db: (await getTestDb()).db }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 

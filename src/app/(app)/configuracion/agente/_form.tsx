@@ -41,6 +41,10 @@ export function AgentForm({ config }: { config: AgentConfig }) {
 
   const handleTemplateChange = (template: string | null) => {
     if (!template) return;
+    const actual = values.systemPrompt.trim();
+    if (actual && actual !== (PRESETS[template] ?? "").trim()) {
+      if (!window.confirm("Esto reemplaza las instrucciones que ya escribiste por las de la plantilla. ¿Continuar?")) return;
+    }
     setValues({
       ...values,
       templateId: template,
@@ -52,17 +56,20 @@ export function AgentForm({ config }: { config: AgentConfig }) {
     e.preventDefault();
     startTransition(async () => {
       try {
-        await saveAgentConfigAction({
+        const res = await saveAgentConfigAction({
           enabled: values.enabled,
           name: values.name,
           systemPrompt: values.systemPrompt,
           temperature: Number(values.temperature),
           fallbackMessage: values.fallbackMessage,
-          monthlyCostCapCop: values.monthlyCostCapCop ? Number(values.monthlyCostCapCop) : null,
-          advancedMode: advancedOpen,
+          monthlyCostCapCop: values.monthlyCostCapCop.trim() ? Number(values.monthlyCostCapCop) : null,
           templateId: values.templateId || null,
           checkoutFlowId: values.checkoutFlowId.trim() || null,
         });
+        if ("error" in res) {
+          toast.error(res.error);
+          return;
+        }
         toast.success("Configuración guardada");
         router.refresh();
       } catch (err) {
@@ -156,16 +163,18 @@ export function AgentForm({ config }: { config: AgentConfig }) {
             <button
               type="button"
               onClick={() => setAdvancedOpen(!advancedOpen)}
+              aria-expanded={advancedOpen}
+              aria-controls="agente-avanzado"
               className="flex items-center gap-2 text-sm font-medium text-foreground hover:text-primary transition-colors"
             >
-              <span>{advancedOpen ? "▼" : "▶"}</span>
+              <span aria-hidden="true">{advancedOpen ? "▼" : "▶"}</span>
               Avanzado
             </button>
           </div>
 
           {/* Advanced section */}
           {advancedOpen && (
-            <div className="space-y-6 border-l-2 border-muted pl-4">
+            <div id="agente-avanzado" className="space-y-6 border-l-2 border-muted pl-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <p className="text-xs text-muted-foreground sm:col-span-2">
                   El proveedor y el modelo de IA se configuran en{" "}
@@ -202,11 +211,12 @@ export function AgentForm({ config }: { config: AgentConfig }) {
                     onChange={(e) =>
                       setValues({ ...values, monthlyCostCapCop: e.target.value })
                     }
-                    placeholder="Opcional"
-                    min="0"
+                    placeholder="Sin tope"
+                    min="1"
+                    step="1"
                   />
                   <p className="text-xs text-muted-foreground">
-                    Deja vacío para sin límite.
+                    Número entero de 1 en adelante. Vacío (o 0) = sin tope: la IA sigue respondiendo sin importar el gasto del mes.
                   </p>
                 </div>
 

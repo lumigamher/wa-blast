@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { DB } from "@/lib/db/client";
 import { invitation, member, organization, organizationSettings } from "@/lib/db/schema";
@@ -65,4 +65,28 @@ export async function settleInvitationIfAlreadyMember(
     .set({ status: "accepted" })
     .where(and(eq(invitation.id, input.invitationId), eq(invitation.organizationId, input.organizationId)));
   return true;
+}
+
+/** Código con el que se corta un registro cuando DISABLE_SIGNUP está activo. */
+export const SIGNUP_DISABLED = "SIGNUP_DISABLED";
+
+/**
+ * Con DISABLE_SIGNUP activo el registro público se cierra, pero un invitado (con una
+ * invitación pendiente y vigente a su correo) sí puede crear su cuenta para aceptarla.
+ * Better Auth solo ofrece `disableSignUp` global, que bloquearía también a los invitados.
+ */
+export async function isSignupAllowed(db: DB, email: string, signupDisabled: boolean): Promise<boolean> {
+  if (!signupDisabled) return true;
+  const rows = await db
+    .select({ id: invitation.id })
+    .from(invitation)
+    .where(
+      and(
+        sql`lower(${invitation.email}) = ${email.trim().toLowerCase()}`,
+        eq(invitation.status, "pending"),
+        gt(invitation.expiresAt, new Date()),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
 }

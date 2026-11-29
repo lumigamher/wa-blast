@@ -16,7 +16,8 @@ export function Step4Complete({ status }: { status: OnboardingStatus }) {
     { label: "Primera campaña creada", done: status.steps.firstCampaign },
   ];
 
-  const allComplete = checks.every((c) => c.done);
+  // La primera campaña es informativa; no bloquea el «todo listo».
+  const allComplete = checks.filter((c) => c.label !== "Primera campaña creada").every((c) => c.done);
 
   return (
     <Card className="border-2 border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/10">

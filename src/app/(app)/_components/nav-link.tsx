@@ -3,7 +3,7 @@
 import { ChevronDownIcon, LockIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 
 const AllHrefsContext = createContext<string[]>([]);
@@ -36,19 +36,7 @@ export function NavLink({
   const path = usePathname();
   const allHrefs = useContext(AllHrefsContext);
 
-  const active = (() => {
-    if (href === "/") return path === "/";
-    if (path === href) return true;
-    if (!path.startsWith(href + "/")) return false;
-    // longest prefix wins: if another registered href is a better match, we lose
-    const better = allHrefs.some(
-      (other) =>
-        other !== href &&
-        other.length > href.length &&
-        (path === other || path.startsWith(other + "/")),
-    );
-    return !better;
-  })();
+  const active = isBestMatch(path, href, allHrefs);
 
   const linkHref = locked ? href.replace(/^\/([^/]+)/, "/facturacion?upgrade=$1") : href;
   const title = locked ? "Disponible en plan superior" : undefined;
@@ -65,6 +53,7 @@ export function NavLink({
             : "text-sidebar-foreground/80 hover:bg-accent/40 hover:text-sidebar-foreground",
       )}
       title={title}
+      aria-current={active && !locked ? "page" : undefined}
       aria-label={title ? `${label} - ${title}` : undefined}
     >
       <span className={cn("transition-transform", active && !locked && "scale-110")}>
@@ -76,76 +65,94 @@ export function NavLink({
   );
 }
 
+function hrefIsActive(path: string, href: string): boolean {
+  if (href === "/") return path === "/";
+  return path === href || path.startsWith(href + "/");
+}
+
+/** El enlace es el activo: coincide con la ruta y ningún otro enlace del menú coincide mejor (más largo). */
+function isBestMatch(path: string, href: string, allHrefs: string[]): boolean {
+  if (!hrefIsActive(path, href)) return false;
+  if (path === href) return true;
+  return !allHrefs.some((other) => other !== href && other.length > href.length && hrefIsActive(path, other));
+}
+
 export function NavSection({
   label,
   children,
+  hrefs,
   defaultOpen = false,
 }: {
   label: string;
   children: React.ReactNode;
+  /** Rutas de la sección. Desde un Server Component los hijos llegan serializados y no se pueden leer. */
+  hrefs?: string[];
   defaultOpen?: boolean;
 }) {
   const path = usePathname();
+  const panelId = useId();
+  const storageKey = `nav-section-${label}`;
+  const allHrefs = useContext(AllHrefsContext);
+  const hasActive = (hrefs ?? extractChildHrefs(children)).some((href) => isBestMatch(path, href, allHrefs));
 
-  // Lazy initialization: compute initial state
-  // Uses localStorage on first render, then path-based auto-open if no stored preference
-  const [isOpen, setIsOpen] = useState(() => {
-    if (typeof window === "undefined") return defaultOpen;
+  // El primer render solo depende de la ruta (igual en servidor y cliente): la sección
+  // con la ruta activa arranca abierta. localStorage se lee después, en un efecto.
+  const [isOpen, setIsOpen] = useState(hasActive || defaultOpen);
 
-    const storageKey = `nav-section-${label}`;
-    const stored = localStorage.getItem(storageKey);
-
-    if (stored !== null) {
-      return stored === "true";
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(storageKey);
+      if (stored !== null && !hasActive) setIsOpen(stored === "true");
+    } catch {
+      // sin localStorage (modo privado): se queda con el valor por defecto
     }
+    // solo al montar
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    // Auto-open if any child contains the current path
-    const childHrefs = extractChildHrefs(children);
-    const hasActive = childHrefs.some((href) => {
-      if (href === "/") return path === "/";
-      if (path === href) return true;
-      if (path.startsWith(href + "/")) return true;
-      return false;
-    });
-
-    return hasActive || defaultOpen;
-  });
+  // Al navegar a una ruta de esta sección, se abre.
+  useEffect(() => {
+    if (hasActive) setIsOpen(true);
+  }, [hasActive, path]);
 
   const toggleOpen = () => {
-    const newState = !isOpen;
-    setIsOpen(newState);
-    localStorage.setItem(`nav-section-${label}`, newState.toString());
+    const next = !isOpen;
+    setIsOpen(next);
+    try {
+      localStorage.setItem(storageKey, String(next));
+    } catch {
+      // ignorar
+    }
   };
-
-  // Respect prefers-reduced-motion
-  const prefersReducedMotion =
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   return (
     <div className="space-y-1">
       <button
+        type="button"
         onClick={toggleOpen}
         className={cn(
           "w-full flex items-center justify-between gap-2 rounded-md px-3 py-2 text-[10px] font-semibold uppercase tracking-wider transition-colors duration-150",
           "text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-accent/30",
         )}
         aria-expanded={isOpen}
+        aria-controls={panelId}
       >
         <span>{label}</span>
         <ChevronDownIcon
+          aria-hidden="true"
           className={cn(
-            "size-3.5 transition-transform",
+            "size-3.5 transition-transform duration-200 motion-reduce:transition-none",
             isOpen && "rotate-180",
-            !prefersReducedMotion && "duration-200",
           )}
         />
       </button>
 
+      {/* inert: los enlaces de una sección colapsada no entran en el tabulado ni en lectores de pantalla */}
       <div
+        id={panelId}
+        inert={!isOpen}
         className={cn(
-          "overflow-hidden transition-all",
-          !prefersReducedMotion && "duration-200",
+          "overflow-hidden transition-all duration-200 motion-reduce:transition-none",
           isOpen ? "max-h-96 opacity-100" : "max-h-0 opacity-0",
         )}
       >

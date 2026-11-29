@@ -6,7 +6,14 @@ import { APIError } from "better-auth/api";
 import { db } from "@/lib/db/client";
 import { env } from "@/lib/env";
 import { sendEmail } from "@/lib/email/resend";
-import { ALREADY_MEMBER, createOrgForNewUser, settleInvitationIfAlreadyMember } from "./hooks";
+import { emailWithButton, escapeHtml } from "@/lib/email/templates";
+import {
+  ALREADY_MEMBER,
+  SIGNUP_DISABLED,
+  createOrgForNewUser,
+  isSignupAllowed,
+  settleInvitationIfAlreadyMember,
+} from "./hooks";
 
 export const auth = betterAuth({
   database: drizzleAdapter(db, { provider: "sqlite" }),
@@ -18,8 +25,14 @@ export const auth = betterAuth({
     sendResetPassword: async ({ user, url }) => {
       await sendEmail(
         user.email,
-        "Reset your Lula password",
-        `<p>Click to reset: <a href="${url}">${url}</a></p>`,
+        "Restablece tu contraseña de Lula",
+        emailWithButton({
+          heading: "Restablece tu contraseña",
+          bodyHtml: "Recibimos una solicitud para cambiar la contraseña de tu cuenta de Lula. El enlace vence en una hora.",
+          buttonLabel: "Cambiar mi contraseña",
+          url,
+          footer: "Si no pediste este cambio, ignora este correo: tu contraseña sigue igual.",
+        }),
       );
     },
   },
@@ -29,14 +42,23 @@ export const auth = betterAuth({
     sendVerificationEmail: async ({ user, url }) => {
       await sendEmail(
         user.email,
-        "Verify your Lula email",
-        `<p>Welcome! Verify your address: <a href="${url}">${url}</a></p>`,
+        "Verifica tu correo de Lula",
+        emailWithButton({
+          heading: "Te damos la bienvenida a Lula",
+          bodyHtml: "Confirma tu correo para activar tu cuenta y entrar a tu panel.",
+          buttonLabel: "Verificar mi correo",
+          url,
+          footer: "Si no creaste una cuenta en Lula, ignora este correo.",
+        }),
       );
     },
   },
   plugins: [
     organization({
-      allowUserToCreateOrganization: true,
+      // Las orgs se crean solo en el alta (createOrgForNewUser, que también crea
+      // organization_settings). Crearlas por la API dejaría una org sin settings y
+      // toda la app fallaría con ella; no hay UI para crear organizaciones.
+      allowUserToCreateOrganization: false,
       creatorRole: "owner",
       organizationHooks: {
         // Ya miembro: se marca la invitación aceptada y se corta con un código
@@ -58,12 +80,18 @@ export const auth = betterAuth({
       },
       async sendInvitationEmail(data) {
         const url = `${env.BETTER_AUTH_URL}/aceptar-invitacion/${data.id}`;
+        const inviter = escapeHtml(data.inviter.user.name ?? data.inviter.user.email);
+        const orgName = escapeHtml(data.organization.name);
         await sendEmail(
           data.email,
           `Te invitaron a ${data.organization.name} en Lula`,
-          `<p>${data.inviter.user.name ?? data.inviter.user.email} te invitó a unirte a <b>${data.organization.name}</b> en Lula.</p>
-           <p><a href="${url}">Aceptar invitación</a></p>
-           <p style="color:#666;font-size:12px">Si no tienes cuenta, créala primero con este mismo correo y vuelve a abrir el enlace.</p>`,
+          emailWithButton({
+            heading: "Tienes una invitación",
+            bodyHtml: `${inviter} te invitó a unirte a <b>${orgName}</b> en Lula.`,
+            buttonLabel: "Aceptar invitación",
+            url,
+            footer: "Si no tienes cuenta, créala primero con este mismo correo y vuelve a abrir el enlace.",
+          }),
         );
       },
     }),
@@ -72,6 +100,15 @@ export const auth = betterAuth({
   databaseHooks: {
     user: {
       create: {
+        // DISABLE_SIGNUP cierra el registro público pero deja entrar a los invitados.
+        before: async (u) => {
+          if (!(await isSignupAllowed(db, u.email, env.DISABLE_SIGNUP))) {
+            throw new APIError("FORBIDDEN", {
+              message: "El registro está cerrado.",
+              code: SIGNUP_DISABLED,
+            });
+          }
+        },
         after: async (user) => {
           await createOrgForNewUser(db, user);
         },

@@ -6,7 +6,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { db } from "@/lib/db/client";
-import { requireOrg } from "@/lib/auth/session";
+import { getMemberRole, isAdminRole, requireOrg } from "@/lib/auth/session";
+import { userSafeMessage } from "@/lib/auth/safe-error";
 import { getOrgSettings, ensureVerifyToken } from "@/lib/org/settings";
 import { env } from "@/lib/env";
 import { saveForwardUrlAction, saveMetaCredsAction, saveOptoutKeywordsAction } from "../actions";
@@ -23,9 +24,14 @@ import { getAgentConfig } from "@/lib/agent/config";
 export const dynamic = "force-dynamic";
 
 export default async function MetaSettingsPage() {
-  const { orgId } = await requireOrg();
+  const { orgId, session } = await requireOrg();
+  const canEdit = isAdminRole(await getMemberRole(db, session.user.id, orgId));
   const s = await getOrgSettings(db, orgId);
-  const verifyToken = await ensureVerifyToken(db, orgId);
+  // El verify token solo se muestra (y se crea) para quien puede configurar.
+  const verifyToken = canEdit ? await ensureVerifyToken(db, orgId) : null;
+  // Los secretos descifrados NO salen del servidor: al cliente solo llega si existen.
+  const hasToken = Boolean(s.metaAccessToken);
+  const hasSecret = Boolean(s.metaAppSecret);
   const configured = Boolean(s.metaPhoneId && s.metaAccessToken && s.metaWabaId);
   const webhookUrl = `${env.PUBLIC_BASE_URL ?? env.BETTER_AUTH_URL}/api/webhook/meta`;
   const { readReceipts, typingIndicator } = await getAgentConfig(db, orgId);
@@ -39,7 +45,7 @@ export default async function MetaSettingsPage() {
     try {
       estados = await estadoPlantillasTienda(creds);
     } catch (e) {
-      errorEstados = e instanceof Error ? e.message : "No se pudo consultar a Meta";
+      errorEstados = userSafeMessage(e, "No se pudo consultar a Meta", "estadoPlantillasTienda");
     }
   }
 
@@ -66,6 +72,13 @@ export default async function MetaSettingsPage() {
         </p>
       </header>
 
+      {!canEdit && (
+        <div role="note" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+          Solo el dueño o un administrador puede cambiar esto. Puedes ver la configuración, pero no modificarla.
+        </div>
+      )}
+
+      <fieldset disabled={!canEdit} className="min-w-0 space-y-6 border-0 p-0">
       <Card className="border-2 border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-900/10">
         <CardHeader>
           <CardTitle className="text-base">Conecta tu WhatsApp</CardTitle>
@@ -75,7 +88,7 @@ export default async function MetaSettingsPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <CopyField label="Webhook URL" value={webhookUrl} />
-          <CopyField label="Verify token" value={verifyToken} />
+          {verifyToken && <CopyField label="Verify token" value={verifyToken} />}
 
           <div className="rounded-lg bg-background p-3">
             <p className="mb-2 text-xs font-medium text-foreground">Pasos a seguir:</p>
@@ -134,14 +147,16 @@ export default async function MetaSettingsPage() {
                 label="Access Token"
                 name="metaAccessToken"
                 type="password"
-                defaultValue={s.metaAccessToken ?? ""}
+                defaultValue=""
+                saved={hasToken}
                 hint="System User Token recomendado (sin expiración)"
               />
               <Field
                 label="App Secret"
                 name="metaAppSecret"
                 type="password"
-                defaultValue={s.metaAppSecret ?? ""}
+                defaultValue=""
+                saved={hasSecret}
                 hint="Para verificar firmas de webhooks"
               />
             </div>
@@ -192,7 +207,7 @@ export default async function MetaSettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Forward URL (opcional)</CardTitle>
+          <CardTitle className="text-base">URL de reenvío (opcional)</CardTitle>
           <CardDescription className="text-xs">
             Si tienes otra app (Chatwoot, Wati, tu CRM), Lula le reenviará los webhooks de Meta byte-a-byte.
           </CardDescription>
@@ -216,9 +231,9 @@ export default async function MetaSettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Opt-out keywords</CardTitle>
+          <CardTitle className="text-base">Palabras de baja</CardTitle>
           <CardDescription className="text-xs">
-            Cuando un contacto responda con cualquiera de estas palabras, se marcará como opted-out automáticamente.
+            Cuando un contacto responda con cualquiera de estas palabras, se marcará como dada de baja automáticamente.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -236,6 +251,7 @@ export default async function MetaSettingsPage() {
           </ToastForm>
         </CardContent>
       </Card>
+      </fieldset>
     </div>
   );
 }
@@ -246,17 +262,26 @@ function Field({
   defaultValue,
   type = "text",
   hint,
+  saved = false,
 }: {
   label: string;
   name: string;
   defaultValue: string;
   type?: string;
   hint?: string;
+  saved?: boolean;
 }) {
   return (
     <div className="space-y-1.5">
       <Label htmlFor={name}>{label}</Label>
-      <Input id={name} name={name} type={type} defaultValue={defaultValue} />
+      <Input
+        id={name}
+        name={name}
+        type={type}
+        defaultValue={defaultValue}
+        autoComplete={saved || type === "password" ? "off" : undefined}
+        placeholder={saved ? "•••••••• guardado; escribe uno nuevo para cambiarlo" : undefined}
+      />
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   );

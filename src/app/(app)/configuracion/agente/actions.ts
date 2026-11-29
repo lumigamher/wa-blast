@@ -2,7 +2,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { setAgentTool, updateAgentConfig, saveCalendar, saveCatalog, addProduct, deleteProduct, setProductAvailable, setProductsAvailable, saveShipping, updateProductDims } from "@/lib/agent/admin";
-import { requireOrg } from "@/lib/auth/session";
+import { requireOrg, requireOrgAdmin } from "@/lib/auth/session";
+import { checkModuleGate } from "@/lib/billing/access";
+import { agentConfigInputSchema } from "@/lib/agent/config-schema";
 import { simulateAgentTurn } from "@/lib/agent/simulate";
 import { HISTORIAL_MAX, type SimMensaje, type SimRespuesta } from "@/lib/agent/simulate-shared";
 import { db } from "@/lib/db/client";
@@ -19,10 +21,17 @@ import { resolveEmbeddingProvider } from "@/lib/ai/gateway/resolve";
 import { bulkImportProducts, buildProductsTemplate, type ValidProductRow } from "@/lib/agent/catalog/import";
 
 export async function saveAgentConfigAction(
-  input: Parameters<typeof updateAgentConfig>[2],
-): Promise<{ ok: true }> {
-  const { orgId } = await requireOrg();
-  await updateAgentConfig(db, orgId, input);
+  input: unknown,
+): Promise<{ ok: true } | { error: string }> {
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const parsed = agentConfigInputSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Datos inválidos" };
+  try {
+    await updateAgentConfig(db, r.orgId, parsed.data);
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Error" };
+  }
   revalidatePath("/configuracion/agente");
   return { ok: true };
 }
@@ -31,7 +40,9 @@ export async function setAgentToolAction(
   key: string,
   enabled: boolean,
 ): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await setAgentTool(db, orgId, key, enabled);
   } catch (e) {
@@ -48,7 +59,9 @@ export async function saveCalendarAction(input: {
   durationMin: number;
   timezone: string;
 }): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await saveCalendar(db, orgId, input);
   } catch (e) {
@@ -59,7 +72,9 @@ export async function saveCalendarAction(input: {
 }
 
 export async function saveCatalogAction(input: CatalogInput): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await saveCatalog(db, orgId, input);
   } catch (e) {
@@ -103,7 +118,9 @@ export async function addPaymentMethodAction(input: {
   label: string;
   details: string;
 }): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     if (!TIPOS_DE_PAGO.includes(input.type as PaymentType)) {
       return { error: "Tipo de medio de pago inválido" };
@@ -124,7 +141,9 @@ export async function updatePaymentMethodAction(
   id: string,
   input: { type: string; label: string; details: string },
 ): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     if (!TIPOS_DE_PAGO.includes(input.type as PaymentType)) {
       return { error: "Tipo de medio de pago inválido" };
@@ -145,7 +164,9 @@ export async function togglePaymentMethodAction(
   id: string,
   enabled: boolean,
 ): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await setPaymentMethodEnabled(db, orgId, id, enabled);
   } catch (e) {
@@ -156,7 +177,9 @@ export async function togglePaymentMethodAction(
 }
 
 export async function deletePaymentMethodAction(id: string): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await deletePaymentMethod(db, orgId, id);
   } catch (e) {
@@ -265,7 +288,9 @@ export async function deleteDocumentAction(
 }
 
 export async function removePaymentQrAction(id: string): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await setPaymentMethodQr(db, orgId, id, null);
   } catch (e) {
@@ -306,7 +331,9 @@ export async function setProductsAvailableAction(
 export async function importProductsAction(
   rows: ValidProductRow[],
 ): Promise<{ ok: true; summary: Awaited<ReturnType<typeof bulkImportProducts>> } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     const summary = await bulkImportProducts(db, orgId, rows);
     revalidatePath("/configuracion/agente/catalogo");
@@ -326,7 +353,9 @@ export async function downloadProductsTemplateAction(): Promise<{ base64: string
 }
 
 export async function saveShippingAction(input: ShippingConfig): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     const actual = await getShippingConfig(db, orgId);
     // La llave guardada de otro proveedor no sirve para este (y no se le manda).
@@ -380,6 +409,9 @@ const historialSimulado = z
 /** Un turno del simulador: el agente responde como en WhatsApp, sin enviar ni guardar nada. */
 export async function simulateAgentAction(historial: SimMensaje[]): Promise<SimRespuesta> {
   const { orgId } = await requireOrg();
+  if (!(await checkModuleGate(db, orgId, "agente"))) {
+    return { ok: false, error: "Tu plan no incluye el agente de IA o la suscripción no está activa." };
+  }
   const parsed = historialSimulado.safeParse(historial);
   if (!parsed.success) return { ok: false, error: "La conversación de prueba no es válida" };
   try {

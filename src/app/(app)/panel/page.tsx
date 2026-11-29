@@ -26,12 +26,11 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { requireOrg } from "@/lib/auth/session";
-import { getOrgAccess } from "@/lib/billing/access";
+import { getOrgAccessCached, getOrgSettingsCached } from "@/lib/org/cached";
 import { db } from "@/lib/db/client";
 import { campaigns, conversations, orders } from "@/lib/db/schema";
 import { getAgentConfig } from "@/lib/agent/config";
 import { credsFromSettings, listTemplates } from "@/lib/meta/graph";
-import { getOrgSettings } from "@/lib/org/settings";
 import { getOnboardingStatus } from "@/lib/onboarding/status";
 import { OnboardingBanner } from "./_components/onboarding-banner";
 
@@ -61,12 +60,13 @@ export default async function Home() {
   // getOrgSettings puede lanzar si un valor cifrado está corrupto; no debe tumbar la home.
   let creds: ReturnType<typeof credsFromSettings> = null;
   try {
-    creds = credsFromSettings(await getOrgSettings(db, orgId));
-  } catch {
+    creds = credsFromSettings(await getOrgSettingsCached(orgId));
+  } catch (e) {
+    console.error("[panel] no se pudieron leer los ajustes de Meta:", e);
     creds = null;
   }
 
-  const access = await getOrgAccess(db, orgId);
+  const access = await getOrgAccessCached(orgId);
   const agentConfig = access.modules.has("agente")
     ? await getAgentConfig(db, orgId)
     : { enabled: false };
@@ -176,14 +176,14 @@ export default async function Home() {
 
       {/* Pulso operativo de hoy */}
       {(access.modules.has("inbox") || access.modules.has("agente")) && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           {access.modules.has("inbox") && (
             <OpCard
               href="/inbox"
               label="Conversaciones hoy"
               value={conversationsToday.toLocaleString("es-CO")}
               icon={MessageSquareIcon}
-              color="text-emerald-600"
+              color="text-emerald-600 dark:text-emerald-400"
             />
           )}
           {access.modules.has("inbox") && (
@@ -192,7 +192,7 @@ export default async function Home() {
               label="Sin leer"
               value={unreadCount.toLocaleString("es-CO")}
               icon={unreadCount > 0 ? InboxIcon : MailOpenIcon}
-              color={unreadCount > 0 ? "text-blue-600" : "text-muted-foreground"}
+              color={unreadCount > 0 ? "text-blue-600 dark:text-blue-400" : "text-muted-foreground"}
               cta={unreadCount > 0 ? "Responder" : undefined}
             />
           )}
@@ -202,7 +202,7 @@ export default async function Home() {
               label="Pedidos por atender"
               value={ordersToAttend.toLocaleString("es-CO")}
               icon={ShoppingBagIcon}
-              color={ordersToAttend > 0 ? "text-amber-600" : "text-muted-foreground"}
+              color={ordersToAttend > 0 ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}
               cta={ordersToAttend > 0 ? "Ver tablero" : undefined}
             />
           )}
@@ -219,7 +219,7 @@ export default async function Home() {
       )}
 
       {runningCamp && (
-        <Card className="border-blue-300 bg-blue-50/50">
+        <Card className="border-blue-300 bg-blue-50 text-card-foreground dark:border-blue-500/40 dark:bg-blue-500/10">
           <CardContent className="flex flex-wrap items-center justify-between gap-4 py-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
@@ -261,19 +261,19 @@ export default async function Home() {
         </h2>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <MetricCard
           label="Enviados este mes"
           value={Number(stats.sent).toLocaleString("es-CO")}
           icon={SendIcon}
-          color="text-emerald-600"
+          color="text-emerald-600 dark:text-emerald-400"
           hint={`${Number(stats.total).toLocaleString("es-CO")} totales`}
         />
         <MetricCard
           label="Tasa de éxito"
           value={monthProcessed > 0 ? `${successRate}%` : "—"}
           icon={TrendingUpIcon}
-          color="text-blue-600"
+          color="text-blue-600 dark:text-blue-400"
           hint={`${monthProcessed.toLocaleString("es-CO")} procesados`}
         />
         <MetricCard
@@ -282,7 +282,7 @@ export default async function Home() {
           icon={XCircleIcon}
           color={
             Number(stats.failed) > 0
-              ? "text-amber-600"
+              ? "text-amber-600 dark:text-amber-400"
               : "text-muted-foreground"
           }
         />

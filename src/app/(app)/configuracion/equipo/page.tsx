@@ -4,8 +4,8 @@ import { ArrowLeftIcon } from "lucide-react";
 import { db } from "@/lib/db/client";
 import { requireOrg } from "@/lib/auth/session";
 import { invitation, member, organization, user } from "@/lib/db/schema";
-import { InviteForm, InvitationRow } from "./_team";
-import { Badge } from "@/components/ui/badge";
+import { InviteForm, InvitationRow, MemberRow } from "./_team";
+import { isAdminRole } from "@/lib/auth/session-roles";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export const dynamic = "force-dynamic";
@@ -33,7 +33,8 @@ export default async function EquipoPage() {
     .where(and(eq(invitation.organizationId, orgId), eq(invitation.status, "pending")));
 
   const myRole = members.find((m) => m.userId === session.user.id)?.role ?? "member";
-  const canManage = myRole === "owner" || myRole === "admin";
+  const canManage = isAdminRole(myRole);
+  const ownerCount = members.filter((m) => m.role.split(",").map((r) => r.trim()).includes("owner")).length;
 
   return (
     <div className="space-y-6">
@@ -56,16 +57,18 @@ export default async function EquipoPage() {
         <CardContent className="p-0">
           <ul className="divide-y border-t">
             {members.map((m) => (
-              <li key={m.id} className="flex items-center gap-3 px-4 py-3">
-                <div className="flex size-8 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-                  {(m.name ?? m.email).trim().charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">{m.name ?? m.email}</div>
-                  <div className="truncate text-xs text-muted-foreground">{m.email}</div>
-                </div>
-                <Badge variant={m.role === "owner" ? "default" : "outline"}>{m.role}</Badge>
-              </li>
+              <MemberRow
+                key={m.id}
+                orgId={orgId}
+                memberId={m.id}
+                userId={m.userId}
+                name={m.name}
+                email={m.email}
+                role={m.role}
+                actorRole={myRole}
+                actorUserId={session.user.id}
+                ownerCount={ownerCount}
+              />
             ))}
           </ul>
         </CardContent>

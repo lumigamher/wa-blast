@@ -61,7 +61,11 @@ export async function getOnboardingStatus(
     firstCampaign,
   };
 
-  const complete = Object.values(steps).every(Boolean);
+  // firstCampaign es informativo: una org que solo usa bandeja o agente nunca
+  // envía campañas y no debe ver el banner de configuración para siempre.
+  const { firstCampaign: _informativo, ...required } = steps;
+  void _informativo;
+  const complete = Object.values(required).every(Boolean);
 
   // Next step logic: follow the flow 1→2→3→4
   const nextStep =
@@ -71,9 +75,7 @@ export async function getOnboardingStatus(
         ? 2
         : !testMessage
           ? 3
-          : !firstCampaign
-            ? 4
-            : null;
+          : null;
 
   return {
     steps,

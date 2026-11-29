@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth/client";
+import { authErrorMessage } from "@/lib/auth/error-messages";
 
 export default function ResetPasswordPage() {
   return (
@@ -45,15 +46,15 @@ function Request() {
   if (done) {
     return (
       <div className="space-y-3 text-center">
-        <h1 className="text-xl font-semibold">Revisa tu email</h1>
+        <h1 className="text-xl font-semibold">Revisa tu correo</h1>
         <p className="text-sm text-muted-foreground">
-          Si esa cuenta existe, te enviamos un link de reset.
+          Si esa cuenta existe, te enviamos un enlace para restablecer tu contraseña.
         </p>
         <Link
           href="/login"
           className="inline-block text-sm text-primary hover:underline"
         >
-          Volver a login
+          Volver a iniciar sesión
         </Link>
       </div>
     );
@@ -66,11 +67,11 @@ function Request() {
           Recuperar contraseña
         </h1>
         <p className="text-sm text-muted-foreground">
-          Te enviaremos un link para cambiarla.
+          Te enviaremos un enlace para cambiarla.
         </p>
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="email">Email</Label>
+        <Label htmlFor="email">Correo</Label>
         <Input
           id="email"
           required
@@ -80,7 +81,7 @@ function Request() {
         />
       </div>
       <Button type="submit" disabled={loading} className="w-full">
-        {loading ? "Enviando…" : "Enviar link"}
+        {loading ? "Enviando…" : "Enviar enlace"}
       </Button>
       <p className="text-center text-sm">
         <Link
@@ -107,7 +108,7 @@ function Reset({ token }: { token: string }) {
     const res = await authClient.resetPassword({ newPassword: pw, token });
     setLoading(false);
     if (res.error) {
-      setErr(res.error.message ?? "No se pudo cambiar la contraseña");
+      setErr(authErrorMessage(res.error, "No se pudo cambiar la contraseña. Pide un enlace nuevo e intenta de nuevo."));
       return;
     }
     setDone(true);

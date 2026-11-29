@@ -53,8 +53,8 @@ export function Step1Credentials({
       } else {
         toast.error(result.message || "Error al verificar");
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Error desconocido";
+    } catch {
+      const message = "No se pudo verificar la conexión. Intenta de nuevo.";
       setConnectionResult({ ok: false, message });
       toast.error(message);
     } finally {
@@ -139,8 +139,8 @@ export function Step1Credentials({
             <div className="rounded-lg bg-blue-50 p-3 text-xs text-blue-900 dark:bg-blue-900/10 dark:text-blue-100">
               <p className="font-medium mb-1">Nota sobre cambios:</p>
               <p>
-                Si quieres cambiar el Access Token o App Secret, debes reingresar ambos en los campos arriba.
-                Los campos con &quot;•••••••• guardado&quot; no se mostrarán, pero son obligatorios al guardar cambios.
+                El Access Token y el App Secret guardados no se muestran. Déjalos vacíos para conservarlos o
+                escribe uno nuevo para reemplazarlo.
               </p>
             </div>
           )}
@@ -250,7 +250,8 @@ function CredentialField({
               id={name}
               name={name}
               type={type}
-              placeholder={placeholder}
+              placeholder={isSecretField && saved ? "•••••••• guardado; escribe uno nuevo para cambiarlo" : placeholder}
+              autoComplete={isSecretField ? "off" : undefined}
               defaultValue={displayDefaultValue}
             />
             {hint && <p className="text-xs text-muted-foreground">{hint}</p>}

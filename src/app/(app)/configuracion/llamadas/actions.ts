@@ -2,7 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db/client";
-import { requireOrg } from "@/lib/auth/session";
+import { requireOrgAdmin } from "@/lib/auth/session";
+import { checkModuleGate } from "@/lib/billing/access";
+import { checkSubscriptionGate } from "@/lib/billing/gate";
 import { getOrgSettings } from "@/lib/org/settings";
 import { setCallingSettings } from "@/lib/meta/calling";
 
@@ -10,7 +12,14 @@ export async function saveCallingSettingsAction(
   formData: FormData,
 ): Promise<{ ok: boolean; message: string }> {
   try {
-    const { orgId } = await requireOrg();
+    const admin = await requireOrgAdmin();
+    if (!admin.ok) return { ok: false, message: admin.error };
+    const { orgId } = admin;
+    if (!(await checkModuleGate(db, orgId, "llamadas"))) {
+      return { ok: false, message: "Tu plan no incluye llamadas por WhatsApp." };
+    }
+    const sub = await checkSubscriptionGate(db, orgId);
+    if (!sub.ok) return { ok: false, message: sub.error };
     const settings = await getOrgSettings(db, orgId);
     const status = formData.get("status") === "on" ? "ENABLED" : "DISABLED";
     // Solo enviar enums válidos: Meta rechaza cualquier otra cosa (p.ej. "NOT_SET").

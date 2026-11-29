@@ -187,7 +187,7 @@ export function AgentProducts({
                       <div className="flex items-center gap-2">
                         <h4 className="text-sm font-medium truncate">{product.name}</h4>
                         {!product.available && (
-                          <span className="text-[10px] font-medium text-red-600 border border-red-300 rounded px-1.5 py-0.5">Agotado</span>
+                          <span className="text-xs font-medium text-red-600 border border-red-300 rounded px-1.5 py-0.5">Agotado</span>
                         )}
                       </div>
                       {product.sku && <p className="text-xs text-muted-foreground">SKU: {product.sku}</p>}

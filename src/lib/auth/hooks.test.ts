@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
 import { invitation, member, organization, user } from "@/lib/db/schema";
-import { settleInvitationIfAlreadyMember } from "./hooks";
+import { isSignupAllowed, settleInvitationIfAlreadyMember } from "./hooks";
 
 async function seed(alreadyMember: boolean) {
   const { db } = makeTestDb();
@@ -37,5 +37,22 @@ describe("settleInvitationIfAlreadyMember", () => {
     expect(await settleInvitationIfAlreadyMember(db, { invitationId: "inv1", organizationId: "o1", userId: "u2" })).toBe(false);
     const [inv] = await db.select().from(invitation).where(eq(invitation.id, "inv1"));
     expect(inv.status).toBe("pending");
+  });
+});
+
+describe("isSignupAllowed", () => {
+  it("con el registro abierto siempre permite", async () => {
+    const db = await seed(false);
+    expect(await isSignupAllowed(db, "cualquiera@x.co", false)).toBe(true);
+  });
+  it("con el registro cerrado solo permite a quien tiene invitación pendiente (sin importar mayúsculas)", async () => {
+    const db = await seed(false);
+    expect(await isSignupAllowed(db, "U2@X.co", true)).toBe(true);
+    expect(await isSignupAllowed(db, "otro@x.co", true)).toBe(false);
+  });
+  it("una invitación vencida o ya aceptada no sirve", async () => {
+    const db = await seed(false);
+    await db.update(invitation).set({ status: "accepted" }).where(eq(invitation.id, "inv1"));
+    expect(await isSignupAllowed(db, "u2@x.co", true)).toBe(false);
   });
 });

@@ -50,6 +50,7 @@ export function FilterDialog({
           onClick={() => handleOpen(true)}
           className="relative h-[34px] w-[34px] shrink-0 p-0"
           aria-label="Más filtros"
+          aria-haspopup="dialog"
           title="Más filtros"
         >
           <SlidersHorizontal className="size-4" />

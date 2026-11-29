@@ -35,8 +35,44 @@ function beep() {
     gain.gain.setValueAtTime(0.0001, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.4);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
     osc.start();
     osc.stop(ctx.currentTime + 0.42);
+  } catch {
+    /* silencioso */
+  }
+}
+
+const POLL_VISIBLE_MS = 5000;
+const POLL_HIDDEN_MS = 15000;
+
+/** Detiene la grabación de la sesión y la sube. Best-effort: nunca rompe el colgado. */
+async function finalizeAndUpload(callId: string | null | undefined, cs: CallSession | null | undefined) {
+  if (!callId || !cs) return;
+  try {
+    const blob = await cs.stopRecording();
+    if (!blob || blob.size === 0) return;
+    await fetch(`/api/calls/${callId}/recording`, {
+      method: "POST",
+      body: blob,
+      headers: { "content-type": "audio/webm" },
+    });
+  } catch (err) {
+    console.error("No se pudo subir la grabación de la llamada", err);
+  }
+}
+
+function notifyIncoming(name: string) {
+  try {
+    // Solo si el usuario ya dio permiso: nunca se pide solo.
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const n = new Notification("Llamada entrante", { body: name, tag: "lula-llamada", requireInteraction: true });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
   } catch {
     /* silencioso */
   }
@@ -52,6 +88,14 @@ export function CallPanel() {
   const [seconds, setSeconds] = useState(0);
   const [isOutbound, setIsOutbound] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const callIdRef = useRef<string | null>(null);
+  const moduleOff = useRef(false);
+  const atenderRef = useRef<HTMLButtonElement | null>(null);
+  const baseTitle = useRef<string | null>(null);
+
+  useEffect(() => {
+    callIdRef.current = incoming?.id || null;
+  }, [incoming?.id]);
 
   function reset() {
     setIncoming(null);
@@ -66,32 +110,53 @@ export function CallPanel() {
     session.current = null;
   }
 
-  // Polling de llamadas entrantes (solo mientras estamos idle)
+  // Polling de llamadas entrantes (solo mientras estamos idle). Sigue con la pestaña
+  // oculta (más espaciado) para poder avisar con Notification y el título.
   useEffect(() => {
+    if (state !== "idle") return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     async function tick() {
-      if (document.hidden || state !== "idle") return;
+      if (cancelled || moduleOff.current) return;
       try {
         if (seen.current.size > 5000) seen.current.clear();
-        const ringing = await pollRingingCallsAction();
+        const res = await pollRingingCallsAction();
         if (cancelled) return;
-        const fresh = ringing.find((c) => !seen.current.has(c.id));
+        if (!res.moduleActive) {
+          moduleOff.current = true; // la org no tiene llamadas: no se vuelve a sondear
+          return;
+        }
+        const fresh = res.calls.find((c) => !seen.current.has(c.id));
         if (fresh) {
           seen.current.add(fresh.id);
           beep();
+          if (document.hidden) notifyIncoming(fresh.contactName || fresh.phone);
           setIncoming(fresh);
         }
       } catch {
         /* reintenta en el próximo tick */
       }
+      if (!cancelled && !moduleOff.current) timer = setTimeout(tick, document.hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS);
     }
-    const interval = setInterval(tick, 5000);
-    tick();
+    void tick();
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      if (timer) clearTimeout(timer);
     };
   }, [state]);
+
+  // Llamada entrante sonando: título de la pestaña y foco en "Atender".
+  useEffect(() => {
+    const ringing = !!incoming && state === "idle" && !isOutbound;
+    if (ringing) {
+      if (baseTitle.current === null) baseTitle.current = document.title;
+      document.title = `Llamada entrante · ${incoming.contactName || incoming.phone}`;
+      atenderRef.current?.focus();
+    } else if (baseTitle.current !== null) {
+      document.title = baseTitle.current;
+      baseTitle.current = null;
+    }
+  }, [incoming, state, isOutbound]);
 
   // Cronómetro mientras connected
   useEffect(() => {
@@ -118,7 +183,9 @@ export function CallPanel() {
         if ("status" in res && TERMINAL_CALL_STATUS.has(res.status)) {
           clearInterval(t);
           if (state === "connected") toast("El cliente colgó la llamada.");
-          session.current?.hangup();
+          const cs = session.current;
+          await finalizeAndUpload(callId, cs);
+          cs?.hangup();
           reset();
         }
       } catch {
@@ -137,9 +204,12 @@ export function CallPanel() {
       setIncoming({ id: "", phone: detail.phone ?? "", contactName: detail.name ?? null, conversationId: "" });
       setState("connecting");
       const ice = await getIceServersAction();
-      const cs = new CallSession(ice as RTCIceServer[], (s) => {
+      const cs: CallSession = new CallSession(ice as RTCIceServer[], (s) => {
         setState(s);
-        if (s === "ended") reset();
+        if (s === "ended") {
+          void finalizeAndUpload(callIdRef.current, cs);
+          reset();
+        }
       });
       session.current = cs;
       let offerSdp: string;
@@ -215,9 +285,12 @@ export function CallPanel() {
       reset();
       return;
     }
-    const cs = new CallSession(ice as RTCIceServer[], (s) => {
+    const cs: CallSession = new CallSession(ice as RTCIceServer[], (s) => {
       setState(s);
-      if (s === "ended") reset();
+      if (s === "ended") {
+        void finalizeAndUpload(callIdRef.current, cs);
+        reset();
+      }
     });
     session.current = cs;
     let answerSdp: string;
@@ -249,21 +322,10 @@ export function CallPanel() {
 
   async function onHangup() {
     const current = incoming;
+    const cs = session.current;
     if (current) await terminateCallAction(current.id);
-    const blob = (await session.current?.stopRecording()) ?? null;
-    if (blob && current) {
-      try {
-        await fetch(`/api/calls/${current.id}/recording`, {
-          method: "POST",
-          body: blob,
-          headers: { "content-type": "audio/webm" },
-        });
-      } catch (err) {
-        // La grabación es best-effort; no debe romper el colgado.
-        console.error("No se pudo subir la grabación de la llamada", err);
-      }
-    }
-    session.current?.hangup();
+    await finalizeAndUpload(current?.id, cs);
+    cs?.hangup();
     reset();
   }
 
@@ -277,8 +339,15 @@ export function CallPanel() {
   const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
   const ss = String(seconds % 60).padStart(2, "0");
 
+  const ringing = state === "idle" && !isOutbound;
+
   return (
-    <div className="fixed bottom-4 right-4 z-50 w-72 rounded-xl border border-border bg-background p-4 shadow-lg">
+    <div
+      role={ringing ? "alertdialog" : "region"}
+      aria-live={ringing ? "assertive" : "polite"}
+      aria-label={ringing ? `Llamada entrante de ${name}` : `Llamada con ${name}`}
+      className="fixed bottom-4 right-4 z-50 w-72 rounded-xl border border-border bg-background p-4 shadow-lg"
+    >
       <audio ref={audioEl} autoPlay className="hidden" />
       <div className="text-sm font-semibold">{name}</div>
       <div className="text-xs text-muted-foreground">
@@ -297,6 +366,7 @@ export function CallPanel() {
           <>
             <button
               type="button"
+              ref={atenderRef}
               onClick={onAccept}
               className="flex flex-1 items-center justify-center gap-1 rounded-md bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700"
             >

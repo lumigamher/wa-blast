@@ -1,25 +1,35 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { HeartPulseIcon } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
 import { db } from "@/lib/db/client";
 import { requireOrg } from "@/lib/auth/session";
-import { getOrgSettings } from "@/lib/org/settings";
-import { TIER_LIMITS, credsFromSettings, getPhoneHealth } from "@/lib/meta/graph";
+import { getOrgSettingsCached } from "@/lib/org/cached";
+import { TIER_LIMITS, credsFromSettings, getPhoneHealth, type GraphCreds } from "@/lib/meta/graph";
 import { countRecentDrops } from "@/lib/meta/webhook-drops";
 
 export const dynamic = "force-dynamic";
 
+const AVISO_AMBAR =
+  "rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200";
+
 export default async function SaludPage() {
   const { orgId } = await requireOrg();
-  const settings = await getOrgSettings(db, orgId);
-  const creds = credsFromSettings(settings);
+  // getOrgSettings puede lanzar si el valor cifrado está corrupto; no debe tumbar la página.
+  let creds: GraphCreds | null = null;
+  try {
+    creds = credsFromSettings(await getOrgSettingsCached(orgId));
+  } catch (e) {
+    console.error("[salud] no se pudieron leer los ajustes:", e);
+  }
 
   if (!creds) {
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold tracking-tight">Salud WhatsApp</h1>
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
+        <div className={AVISO_AMBAR}>
           Configura tus credenciales de Meta en{" "}
           <Link href="/configuracion/meta" className="underline">
             Configuración
@@ -30,6 +40,36 @@ export default async function SaludPage() {
     );
   }
 
+  // La consulta a Meta es lenta: se muestra el esqueleto mientras responde.
+  return (
+    <Suspense fallback={<SaludSkeleton />}>
+      <SaludMeta creds={creds} />
+    </Suspense>
+  );
+}
+
+function SaludSkeleton() {
+  return (
+    <div className="space-y-6" role="status" aria-busy="true">
+      <span className="sr-only">Consultando a Meta…</span>
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-6 rounded-full" />
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-44" />
+          <Skeleton className="h-4 w-56" />
+        </div>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Skeleton key={i} className="h-28 rounded-xl" />
+        ))}
+      </div>
+      <Skeleton className="h-48 rounded-xl" />
+    </div>
+  );
+}
+
+async function SaludMeta({ creds }: { creds: GraphCreds }) {
   // Webhooks que Meta entregó y no pudimos interpretar. Meta exige responder 200
   // igual, así que sin este número un cambio de formato se traduce en mensajes
   // perdidos sin que nadie se entere.
@@ -65,7 +105,7 @@ export default async function SaludPage() {
       </header>
 
       {descartes > 0 && (
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+        <div className={AVISO_AMBAR}>
           <strong>{descartes}</strong>{" "}
           {descartes === 1 ? "webhook entrante no se pudo interpretar" : "webhooks entrantes no se pudieron interpretar"}{" "}
           en las últimas 24 horas. Puede que Meta haya cambiado el formato del payload: esos mensajes no llegaron al
@@ -76,7 +116,7 @@ export default async function SaludPage() {
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-[11px] uppercase tracking-wider">Quality</CardDescription>
+            <CardDescription className="text-[11px] uppercase tracking-wider">Calidad</CardDescription>
           </CardHeader>
           <CardContent>
             <QualityBadge q={health.quality_rating ?? "UNKNOWN"} />
@@ -97,7 +137,7 @@ export default async function SaludPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-[11px] uppercase tracking-wider">Throughput</CardDescription>
+            <CardDescription className="text-[11px] uppercase tracking-wider">Capacidad de envío</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-semibold">{health.throughput?.level ?? "—"}</div>
@@ -124,10 +164,10 @@ export default async function SaludPage() {
           <CardTitle className="text-base">Detalles</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <Row label="Display phone" value={health.display_phone_number} />
-          <Row label="Verified name" value={health.verified_name ?? "—"} />
-          <Row label="Phone ID" value={creds.phoneId} mono />
-          <Row label="WABA ID" value={creds.wabaId} mono />
+          <Row label="Número visible" value={health.display_phone_number} />
+          <Row label="Nombre verificado" value={health.verified_name ?? "—"} />
+          <Row label="ID del número" value={creds.phoneId} mono />
+          <Row label="ID de la cuenta (WABA)" value={creds.wabaId} mono />
         </CardContent>
       </Card>
     </div>

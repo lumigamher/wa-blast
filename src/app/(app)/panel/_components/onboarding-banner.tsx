@@ -10,20 +10,18 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-const STEP_LABELS: Record<keyof OnboardingStatus["steps"], string> = {
+const STEP_LABELS: Record<Exclude<keyof OnboardingStatus["steps"], "firstCampaign">, string> = {
   creds: "Credenciales",
   credsVerified: "Conexión probada",
   webhookVerified: "Webhook activo",
   testMessage: "Mensaje de prueba",
-  firstCampaign: "Primera campaña",
 };
 
-const STEP_ORDER: (keyof OnboardingStatus["steps"])[] = [
+const STEP_ORDER: (keyof typeof STEP_LABELS)[] = [
   "creds",
   "credsVerified",
   "webhookVerified",
   "testMessage",
-  "firstCampaign",
 ];
 
 export function OnboardingBanner({ status }: { status: OnboardingStatus }) {
@@ -32,12 +30,12 @@ export function OnboardingBanner({ status }: { status: OnboardingStatus }) {
   }
 
   return (
-    <Card className="border-amber-300 bg-amber-50/50">
+    <Card className="border-amber-300 bg-amber-50/60 dark:border-amber-500/40 dark:bg-amber-500/10">
       <CardHeader className="pb-3">
         <div className="space-y-1">
           <CardTitle className="text-base">Configura tu integración</CardTitle>
           <CardDescription>
-            Completa los pasos para activar tus envíos masivos.
+            Completa estos pasos para conectar tu WhatsApp con Lula.
           </CardDescription>
         </div>
       </CardHeader>

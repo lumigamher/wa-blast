@@ -1,18 +1,20 @@
 import Link from "next/link";
 
+export const metadata = { title: "Verificación de correo · Lula" };
+
 export default function VerifyPage() {
   return (
     <div className="space-y-3">
-      <h1 className="text-xl font-semibold">Email verification</h1>
+      <h1 className="text-xl font-semibold">Verificación de correo</h1>
       <p className="text-sm">
-        If you just clicked a verification link, you can now{" "}
+        Si acabas de abrir el enlace de verificación, ya puedes{" "}
         <Link href="/login" className="underline">
-          log in
+          iniciar sesión
         </Link>
         .
       </p>
       <p className="text-sm text-muted-foreground">
-        If the link expired, request a new one from the signup page.
+        Si el enlace venció, inicia sesión con tu correo y pide uno nuevo con «Reenviar correo de verificación».
       </p>
     </div>
   );

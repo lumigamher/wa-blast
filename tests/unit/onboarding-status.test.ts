@@ -196,8 +196,9 @@ describe("getOnboardingStatus", () => {
     const status = await getOnboardingStatus(db, orgId);
 
     expect(status.steps.firstCampaign).toBe(false);
-    expect(status.complete).toBe(false);
-    expect(status.nextStep).toBe(4);
+    // La primera campaña ya no es requisito: con lo demás listo, el onboarding está completo.
+    expect(status.complete).toBe(true);
+    expect(status.nextStep).toBe(null);
   });
 
   it("creds+verified+webhook sin test message → nextStep 3", async () => {

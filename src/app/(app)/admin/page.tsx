@@ -3,9 +3,9 @@ import { Ban, CheckCircle2, Circle, ShieldIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireAdmin } from "@/lib/auth/admin";
 import { getPlanCatalog } from "@/lib/billing/config";
-import { getSubscription } from "@/lib/billing/subscription";
 import { db } from "@/lib/db/client";
 import { member, organization, subscriptions } from "@/lib/db/schema";
+import { subscriptionStatusFromRow, type SubStatus } from "./_status";
 import { OrgActions } from "./_components/org-actions";
 import { PriceEditor } from "./_components/price-editor";
 
@@ -22,8 +22,9 @@ export default async function AdminPage() {
       slug: organization.slug,
       createdAt: organization.createdAt,
       memberCount: sql<number>`COUNT(DISTINCT ${member.id})`,
-      subStatus: subscriptions.status,
+      rawStatus: subscriptions.status,
       paidUntil: subscriptions.paidUntil,
+      planId: subscriptions.planId,
     })
     .from(organization)
     .leftJoin(member, sql`${organization.id} = ${member.organizationId}`)
@@ -34,44 +35,38 @@ export default async function AdminPage() {
   // Get plan catalog with prices
   const catalog = await getPlanCatalog(db);
 
-  // Transform subscription data to include full status
-  const orgsWithStatus = await Promise.all(
-    orgs.map(async (org) => {
-      const sub = await getSubscription(db, org.id);
-      return {
-        ...org,
-        subStatus: sub.status,
-        paidUntil: sub.paidUntil,
-        planId: sub.planId,
-      };
-    }),
-  );
+  // Una sola consulta (join); el estado se deriva de la fila, sin getSubscription por org.
+  const orgsWithStatus = orgs.map((org) => ({
+    ...org,
+    subStatus: subscriptionStatusFromRow({ status: org.rawStatus, paidUntil: org.paidUntil }),
+    planId: org.planId ?? "esencial",
+  }));
 
   const getStatusBadge = (
-    status: "none" | "active" | "expired" | "suspended",
+    status: SubStatus,
     paidUntil: Date | null,
   ) => {
     switch (status) {
       case "suspended":
-        return { Icon: Ban, label: "Suspendida", color: "text-red-600" };
+        return { Icon: Ban, label: "Suspendida", color: "text-red-600 dark:text-red-400" };
       case "active":
         return {
           Icon: CheckCircle2,
           label: `Activa (hasta ${paidUntil?.toLocaleDateString("es-CO")})`,
-          color: "text-green-600",
+          color: "text-green-600 dark:text-green-400",
         };
       case "expired":
         return {
           Icon: Circle,
           label: `Vencida ${paidUntil?.toLocaleDateString("es-CO")}`,
-          color: "text-yellow-600",
+          color: "text-yellow-600 dark:text-yellow-400",
         };
       case "none":
       default:
         return {
           Icon: Circle,
           label: "Sin suscripción",
-          color: "text-gray-600",
+          color: "text-muted-foreground",
         };
     }
   };

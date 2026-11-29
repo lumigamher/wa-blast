@@ -1,13 +1,15 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db/client";
-import { requireOrg } from "@/lib/auth/session";
+import { requireOrgAdmin } from "@/lib/auth/session";
 import { getGatewayConfig, saveGatewayConfig, type GatewayPatch, type GatewayProvider } from "@/lib/ai/gateway/config";
 import { listProviderModels, type ListModelsResult } from "@/lib/ai/gateway/list-models";
 import { resolveChatProvider, resolveEmbeddingProvider } from "@/lib/ai/gateway/resolve";
 
 export async function saveGatewayAction(patch: GatewayPatch): Promise<{ ok: true } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { error: r.error };
+  const orgId = r.orgId;
   try {
     await saveGatewayConfig(db, orgId, patch);
   } catch (e) {
@@ -22,7 +24,9 @@ export async function saveGatewayAction(patch: GatewayPatch): Promise<{ ok: true
  * (la key nunca viaja de vuelta al navegador).
  */
 export async function listModelsAction(provider: GatewayProvider): Promise<ListModelsResult> {
-  const { orgId } = await requireOrg();
+  const r = await requireOrgAdmin();
+  if (!r.ok) return { ok: false, error: r.error };
+  const orgId = r.orgId;
   const cfg = await getGatewayConfig(db, orgId);
   const key =
     provider === "openai"
@@ -43,7 +47,9 @@ export async function listModelsAction(provider: GatewayProvider): Promise<ListM
 export async function testGatewayAction(
   which: "chat" | "openai-embeddings",
 ): Promise<{ ok: true; detail: string } | { error: string }> {
-  const { orgId } = await requireOrg();
+  const r0 = await requireOrgAdmin();
+  if (!r0.ok) return { error: r0.error };
+  const orgId = r0.orgId;
   try {
     if (which === "chat") {
       const r = await resolveChatProvider(db, orgId);

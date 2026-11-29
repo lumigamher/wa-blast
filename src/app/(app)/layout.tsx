@@ -26,9 +26,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { Toaster } from "@/components/ui/sonner";
 import { logoutAction } from "@/lib/auth/actions";
 import { isAdminEmail } from "@/lib/auth/admin";
-import { requireSession, requireOrg } from "@/lib/auth/session";
-import { getOrgAccess } from "@/lib/billing/access";
-import { db } from "@/lib/db/client";
+import { requireOrg } from "@/lib/auth/session";
+import { getOrgAccessCached } from "@/lib/org/cached";
 import { CallPanel } from "./_components/call-panel";
 import { NavGroup, NavLink, NavSection } from "./_components/nav-link";
 import { AppContent } from "./_components/app-content";
@@ -95,9 +94,9 @@ export default async function AppLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const session = await requireSession();
-  const { orgId } = await requireOrg();
-  const access = await getOrgAccess(db, orgId);
+  // requireOrg ya trae la sesión; está cacheada por request, la página no la repite.
+  const { session, orgId } = await requireOrg();
+  const access = await getOrgAccessCached(orgId);
 
   const initial = (session.user.name ?? session.user.email)
     .trim()
@@ -132,12 +131,12 @@ export default async function AppLayout({
           <div>
             <div className="text-sm font-semibold leading-tight">Lula</div>
             <div className="text-[11px] text-muted-foreground">
-              Envíos masivos
+              WhatsApp para vender
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 min-h-0 space-y-2 overflow-y-auto p-3">
+        <nav aria-label="Principal" className="flex-1 min-h-0 space-y-2 overflow-y-auto p-3">
           <NavGroup hrefs={hrefs}>
             {/* Standalone items */}
             {STANDALONE_ITEMS.map((item) => {
@@ -156,7 +155,7 @@ export default async function AppLayout({
 
             {/* Grouped sections */}
             {navSections.map((section) => (
-              <NavSection key={section.label} label={section.label}>
+              <NavSection key={section.label} label={section.label} hrefs={section.items.map((i) => i.href)}>
                 {section.items.map((item) => {
                   const Icon = item.icon;
                   const isLocked = item.module && !access.modules.has(item.module);
@@ -205,13 +204,19 @@ export default async function AppLayout({
 
   return (
     <div className="flex h-dvh flex-col bg-muted/30 md:flex-row">
+      <a
+        href="#contenido"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg"
+      >
+        Saltar al contenido
+      </a>
       <aside className="hidden w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground md:flex">
         {sidebarInner}
       </aside>
 
       <MobileSidebar>{sidebarInner}</MobileSidebar>
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <main id="contenido" tabIndex={-1} className="flex min-h-0 flex-1 flex-col overflow-hidden outline-none">
         <AppContent>{children}</AppContent>
       </main>
       <CallPanel />

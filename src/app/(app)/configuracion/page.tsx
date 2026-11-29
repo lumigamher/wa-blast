@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { requireOrg } from "@/lib/auth/session";
-import { getOrgAccess } from "@/lib/billing/access";
+import { getOrgAccessCached, getOrgSettingsCached } from "@/lib/org/cached";
 import { getSubscription } from "@/lib/billing/subscription";
 import { getPlan } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
@@ -22,7 +22,6 @@ import { getAgentConfig } from "@/lib/agent/config";
 import { getGatewayConfig } from "@/lib/ai/gateway/config";
 import { listQuickReplies } from "@/lib/inbox/quick-replies";
 import { credsFromSettings } from "@/lib/meta/graph";
-import { getOrgSettings } from "@/lib/org/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -30,12 +29,12 @@ type Status = { label: string; tone: "ok" | "pending" | "neutral" } | null;
 
 export default async function ConfigIndex() {
   const { orgId } = await requireOrg();
-  const access = await getOrgAccess(db, orgId);
+  const access = await getOrgAccessCached(orgId);
 
   // Estado real de cada área (tolerante a fallos: nunca tumba la página).
   let metaConnected = false;
   try {
-    metaConnected = !!credsFromSettings(await getOrgSettings(db, orgId));
+    metaConnected = !!credsFromSettings(await getOrgSettingsCached(orgId));
   } catch {
     metaConnected = false;
   }
