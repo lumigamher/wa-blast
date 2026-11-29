@@ -199,16 +199,18 @@ describe("ponerDireccion", () => {
   it("parte el nombre y pone la misma dirección de envío y facturación", async () => {
     const { llamadas, fetchImpl } = falso(() => ({ json: { cart: cart() } }));
     await makeMedusaStore(cfg, fetchImpl).ponerDireccion("cart_1", {
-      nombre: "Laura Gómez Ruiz", linea1: "Calle 1", ciudad: "Bogotá", departamento: "Cundinamarca", celular10: "3001234567",
+      nombre: "Laura Gómez Ruiz", correo: "laura@correo.co", linea1: "Calle 1", ciudad: "Bogotá", departamento: "Cundinamarca", celular10: "3001234567",
     });
-    const b = llamadas.find((l) => l.metodo === "POST")?.body as { shipping_address: Record<string, unknown>; billing_address: unknown };
+    const b = llamadas.find((l) => l.metodo === "POST")?.body as { email: string; shipping_address: Record<string, unknown>; billing_address: unknown };
+    // El correo va en cada actualización: en una bolsa reutilizada, el de Medusa sería el del cliente anterior.
+    expect(b.email).toBe("laura@correo.co");
     expect(b.shipping_address).toMatchObject({ first_name: "Laura", last_name: "Gómez Ruiz", country_code: "co", phone: "+573001234567", address_1: "Calle 1" });
     expect(b.billing_address).toEqual(b.shipping_address);
   });
 });
 
 describe("antes de tocar una bolsa con cobro de Efipay", () => {
-  const dir = { nombre: "Laura Gómez", linea1: "Calle 1", ciudad: "Bogotá", departamento: "Cundinamarca", celular10: "3001234567" };
+  const dir = { nombre: "Laura Gómez", correo: "l@x.co", linea1: "Calle 1", ciudad: "Bogotá", departamento: "Cundinamarca", celular10: "3001234567" };
   const conCierre = (cierre: { status?: number; json?: unknown }, sesiones: unknown[] = [sesion({})]) =>
     falso((l) => {
       if (l.url.endsWith("/complete")) return cierre;

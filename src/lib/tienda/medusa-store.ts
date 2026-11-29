@@ -27,6 +27,8 @@ export type OpcionCompra = { clave: string; nombre: string; precio: number; dias
 
 export type Direccion = {
   nombre: string;
+  /** Va con la dirección: Medusa manda el correo del pedido al email de la bolsa. */
+  correo: string;
   linea1: string;
   linea2?: string;
   ciudad: string;
@@ -302,6 +304,8 @@ export function makeMedusaStore(cfg: TiendaCfg, fetchImpl: typeof fetch = fetch)
         phone: `+57${d.celular10}`,
       };
       const { cart } = await medusa<{ cart: BolsaMedusa }>(`/carts/${cartId}`, "POST", {
+        // En una bolsa reutilizada el email sería el del pedido anterior: se pone el de ahora.
+        email: d.correo,
         shipping_address: direccion,
         billing_address: direccion,
       });

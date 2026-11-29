@@ -131,6 +131,7 @@ describe("opciones_envio_tienda", () => {
     });
     expect(store.ponerDireccion).toHaveBeenCalledWith("cart_1", {
       nombre: "Laura Gómez",
+      correo: "laura@correo.co",
       linea1: "Cra 27 # 45-10",
       linea2: "Apto 301",
       ciudad: "Bucaramanga",
@@ -236,6 +237,18 @@ describe("opciones_envio_tienda", () => {
     expect(store.crearBolsa).not.toHaveBeenCalled();
     expect(store.cambiarItems).toHaveBeenCalledWith("cart_1", [{ variantId: "var_a", cantidad: 3 }]);
     expect(await db.select().from(orders)).toHaveLength(1);
+  });
+
+  it("al reutilizar la bolsa le pone el correo que dio el cliente ahora", async () => {
+    const { store, ctx } = await montar();
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    vi.clearAllMocks();
+
+    const otroCorreo = { ...DATOS, cliente: { nombre: "Laura Gómez", correo: "laura.nuevo@correo.co" } };
+    expect((await opcionesEnvioTienda.run(otroCorreo, ctx)).ok).toBe(true);
+
+    expect(store.crearBolsa).not.toHaveBeenCalled();
+    expect(store.ponerDireccion.mock.calls[0]?.[1]).toMatchObject({ correo: "laura.nuevo@correo.co" });
   });
 
   it("junta variantes repetidas y rechaza cantidades en cero", async () => {

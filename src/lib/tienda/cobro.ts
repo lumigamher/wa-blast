@@ -252,7 +252,7 @@ export async function prepararBolsa(
     await ctx.db.update(orders).set({ medusaCartId: cartId }).where(eq(orders.id, pedidoId));
   }
 
-  await store.ponerDireccion(cartId, { nombre: d.cliente.nombre, ...d.direccion, celular10 });
+  await store.ponerDireccion(cartId, { nombre: d.cliente.nombre, correo: d.cliente.correo, ...d.direccion, celular10 });
   const opciones = await store.opcionesDeEnvio(cartId, d.direccion.ciudad, d.direccion.departamento);
   if (!opciones?.length) throw new ErrorTienda("Todavía no llegamos a esa ciudad.", true);
 
