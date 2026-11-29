@@ -6,7 +6,7 @@ import { encrypt } from "@/lib/crypto/encrypt";
 import { sendText } from "@/lib/meta/client";
 import { ErrorTienda, type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "@/lib/tienda/medusa-store";
 import { textoOpcionesEnvio, textoResumen } from "@/lib/tienda/mensajes";
-import { huella } from "@/lib/tienda/cobro";
+import { cobrar, huella } from "@/lib/tienda/cobro";
 import { opcionesEnvioTienda } from "./opciones-envio-tienda";
 
 vi.mock("@/lib/tienda/medusa-store", async (original) => ({
@@ -302,5 +302,51 @@ describe("opciones_envio_tienda", () => {
     expect(store.cambiarItems).not.toHaveBeenCalled();
     expect(store.crearBolsa).not.toHaveBeenCalled();
     expect(store.crearLink).not.toHaveBeenCalled();
+  });
+  it("bolsa reutilizada que no alcanzó a quedar lista no se deja cobrar", async () => {
+    const { db, store, ctx } = await montar();
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    vi.clearAllMocks();
+    store.opcionesDeEnvio.mockResolvedValue(null);
+
+    const otra = { ...DATOS, direccion: { ...DATOS.direccion, ciudad: "Leticia", departamento: "Amazonas" } };
+    const r = await opcionesEnvioTienda.run(otra, ctx);
+    expect(r.ok).toBe(false);
+
+    const [pedido] = await db.select().from(orders);
+    expect(pedido?.shippingQuoteJson).toBeNull();
+    expect(JSON.parse(pedido?.shippingAddressJson ?? "{}").huella).toBeUndefined();
+
+    await expect(cobrar(ctx, pedido?.id ?? "", "fija")).rejects.toThrow(
+      "Hay que volver a mostrar las opciones de envío: llama opciones_envio_tienda.",
+    );
+    expect(store.aplicarEnvio).not.toHaveBeenCalled();
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
+
+  it("bolsa nueva que falla al poner la dirección no acepta ninguna clave", async () => {
+    const { db, store, ctx } = await montar();
+    store.ponerDireccion.mockRejectedValue(new ErrorTienda("La tienda respondió 400 en POST /carts/cart_1.", false));
+
+    expect((await opcionesEnvioTienda.run(DATOS, ctx)).ok).toBe(false);
+    const [pedido] = await db.select().from(orders);
+    expect(pedido?.medusaCartId).toBe("cart_1");
+
+    await expect(cobrar(ctx, pedido?.id ?? "", "t:interrapidisimo")).rejects.toThrow("llama opciones_envio_tienda");
+    expect(store.aplicarEnvio).not.toHaveBeenCalled();
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
+
+  it("con el link vencido se puede volver a cobrar con la misma clave", async () => {
+    const { store, ctx, db } = await montar();
+    store.opcionesDeEnvio.mockResolvedValue([OPCIONES[1]]);
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    vi.clearAllMocks();
+    const [pedido] = await db.select().from(orders);
+
+    await cobrar(ctx, pedido?.id ?? "", "t:interrapidisimo");
+
+    expect(store.aplicarEnvio).toHaveBeenCalledTimes(1);
+    expect(store.crearLink).toHaveBeenCalledTimes(1);
   });
 });

@@ -156,11 +156,15 @@ export async function prepararBolsa(
     }
   }
 
-  const direccion: DireccionGuardada = {
-    ...d.direccion,
-    nombre: d.cliente.nombre,
-    correo: d.cliente.correo,
-    huella: firma,
+  // Mientras se prepara, la fila no tiene huella ni opciones: si algo falla a mitad,
+  // `cobrar` no puede correr sobre una bolsa a medias.
+  const direccion: DireccionGuardada = { ...d.direccion, nombre: d.cliente.nombre, correo: d.cliente.correo };
+  const enPreparacion = {
+    shippingAddressJson: JSON.stringify(direccion),
+    shippingQuoteJson: null,
+    itemsJson: JSON.stringify(items),
+    linkPagoUrl: null,
+    linkPagoVenceAt: null,
   };
 
   let pedidoId: string;
@@ -168,11 +172,8 @@ export async function prepararBolsa(
   if (previo?.medusaCartId) {
     pedidoId = previo.id;
     cartId = previo.medusaCartId;
+    await ctx.db.update(orders).set(enPreparacion).where(eq(orders.id, pedidoId));
     await store.cambiarItems(cartId, items);
-    await ctx.db
-      .update(orders)
-      .set({ shippingAddressJson: JSON.stringify(direccion), itemsJson: JSON.stringify(items) })
-      .where(eq(orders.id, pedidoId));
   } else {
     // La fila va primero para que lula_pedido_id ya exista en la metadata de la bolsa.
     pedidoId = randomUUID();
@@ -181,12 +182,11 @@ export async function prepararBolsa(
       orgId: ctx.orgId,
       conversationId: ctx.conversationId,
       contactId: conv.contactId ?? null,
-      itemsJson: JSON.stringify(items),
+      ...enPreparacion,
       totalCop: 0,
       numero: await siguienteNumero(ctx),
       status: "pendiente",
       paymentMethod: METODO,
-      shippingAddressJson: JSON.stringify(direccion),
       createdAt: new Date(),
     });
     let bolsa: BolsaMedusa;
@@ -214,10 +214,14 @@ export async function prepararBolsa(
   const opciones = await store.opcionesDeEnvio(cartId, d.direccion.ciudad, d.direccion.departamento);
   if (!opciones?.length) throw new ErrorTienda("Todavía no llegamos a esa ciudad.", true);
 
+  // Solo con la bolsa lista quedan la huella y las opciones que `cobrar` acepta.
   const envio: EnvioGuardado = { opciones: opciones.map(({ clave, nombre }) => ({ clave, nombre })) };
   await ctx.db
     .update(orders)
-    .set({ shippingQuoteJson: JSON.stringify(envio), linkPagoUrl: null, linkPagoVenceAt: null })
+    .set({
+      shippingAddressJson: JSON.stringify({ ...direccion, huella: firma }),
+      shippingQuoteJson: JSON.stringify(envio),
+    })
     .where(eq(orders.id, pedidoId));
   return { tipo: "opciones", pedidoId, opciones };
 }
@@ -259,7 +263,10 @@ export async function reenviarLinkVivo(ctx: ToolContext, pedidoId: string): Prom
   return reenviar(ctx, store, p, vivo);
 }
 
-/** Nombre de la opción elegida; si se mostraron opciones, la clave tiene que ser una de ellas. */
+/**
+ * Nombre de la opción elegida. Solo vale una clave de las opciones guardadas, o la misma
+ * con la que ya se cobró (link vencido). Sin eso, la bolsa no quedó lista para cobrar.
+ */
 function nombreDeEnvio(guardado: EnvioGuardado | null, clave: string): string {
   if (guardado?.opciones?.length) {
     const o = guardado.opciones.find((x) => x.clave === clave);
@@ -271,7 +278,7 @@ function nombreDeEnvio(guardado: EnvioGuardado | null, clave: string): string {
     return o.nombre;
   }
   if (guardado?.clave === clave && guardado.nombre) return guardado.nombre;
-  return clave.startsWith("t:") ? clave.slice(2) : "Envío";
+  throw new ErrorTienda("Hay que volver a mostrar las opciones de envío: llama opciones_envio_tienda.", false);
 }
 
 /**
