@@ -11,6 +11,10 @@ import { getOrgSettings, ensureVerifyToken } from "@/lib/org/settings";
 import { env } from "@/lib/env";
 import { saveForwardUrlAction, saveMetaCredsAction, saveOptoutKeywordsAction } from "../actions";
 import { ToastForm } from "@/components/toast-form";
+import { getCatalogConfig } from "@/lib/agent/integrations/catalog/config";
+import { credsFromSettings } from "@/lib/meta/graph";
+import { estadoPlantillasTienda, type EstadoPlantilla } from "@/lib/tienda/plantillas";
+import { PlantillasTienda } from "./_components/plantillas-tienda";
 import { CopyField } from "./_components/copy-field";
 import { TestConnection } from "./_components/test-connection";
 
@@ -22,6 +26,19 @@ export default async function MetaSettingsPage() {
   const verifyToken = await ensureVerifyToken(db, orgId);
   const configured = Boolean(s.metaPhoneId && s.metaAccessToken && s.metaWabaId);
   const webhookUrl = `${env.PUBLIC_BASE_URL ?? env.BETTER_AUTH_URL}/api/webhook/meta`;
+
+  // Plantillas de la tienda: solo si el catálogo de la org es Medusa.
+  const esTienda = (await getCatalogConfig(db, orgId))?.provider === "medusa";
+  const creds = credsFromSettings(s);
+  let estados: EstadoPlantilla[] = [];
+  let errorEstados: string | null = null;
+  if (esTienda && creds) {
+    try {
+      estados = await estadoPlantillasTienda(creds);
+    } catch (e) {
+      errorEstados = e instanceof Error ? e.message : "No se pudo consultar a Meta";
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -143,6 +160,20 @@ export default async function MetaSettingsPage() {
           <TestConnection />
         </CardContent>
       </Card>
+
+      {esTienda && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Plantillas de la tienda</CardTitle>
+            <CardDescription className="text-xs">
+              Plantillas que la tienda necesita en la línea de WhatsApp conectada.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <PlantillasTienda estados={estados} sinCredenciales={!creds} errorConsulta={errorEstados} />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

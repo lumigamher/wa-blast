@@ -7,6 +7,8 @@ import { requireOrg } from "@/lib/auth/session";
 import { getOrgSettings, saveForwardUrl, saveMetaCreds, saveOptoutKeywords } from "@/lib/org/settings";
 import { credsFromSettings, getPhoneHealth } from "@/lib/meta/graph";
 import { validateForwardUrl } from "@/lib/security/validate-forward-url";
+import { getCatalogConfig } from "@/lib/agent/integrations/catalog/config";
+import { crearPlantillasFaltantes } from "@/lib/tienda/plantillas";
 
 const metaSchema = z.object({
   metaPhoneId: z.string().min(1),
@@ -92,6 +94,26 @@ export async function testConnectionAction(): Promise<
       quality: health.quality_rating ?? undefined,
       tier: health.messaging_limit_tier ?? undefined,
     };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Error desconocido" };
+  }
+}
+
+export type CrearPlantillasTiendaResult =
+  | { ok: true; creadas: string[]; errores: { nombre: string; error: string }[] }
+  | { ok: false; error: string };
+
+/** Crea en la WABA conectada las plantillas de la tienda que aún no existen. */
+export async function crearPlantillasTiendaAction(): Promise<CrearPlantillasTiendaResult> {
+  const { orgId } = await requireOrg();
+  const catalogo = await getCatalogConfig(db, orgId);
+  if (catalogo?.provider !== "medusa") return { ok: false, error: "Esta organización no usa la tienda Medusa" };
+  const creds = credsFromSettings(await getOrgSettings(db, orgId));
+  if (!creds) return { ok: false, error: "Faltan credenciales de Meta" };
+  try {
+    const r = await crearPlantillasFaltantes(creds);
+    revalidatePath("/configuracion/meta");
+    return { ok: true, ...r };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Error desconocido" };
   }

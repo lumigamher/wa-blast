@@ -7,7 +7,7 @@ import { recipientFrom } from "@/lib/meta/recipient";
 import { getOrgSettings } from "@/lib/org/settings";
 import { recordOutboundText } from "@/lib/agent/tools/builtin/_record-outbound";
 import { cop, textoPagoRecibido } from "./mensajes";
-import { PLANTILLA_PEDIDO_PAGADO } from "./plantillas";
+import { CUERPO_PEDIDO_PAGADO, PLANTILLA_PEDIDO_PAGADO } from "./plantillas";
 
 // Aviso de Medusa a Lula cuando un pedido de la tienda queda pagado.
 // Medusa manda: la org, el pedido y la conversación salen de la fila de Lula,
@@ -112,7 +112,7 @@ async function confirmar(db: DB, p: Pedido, aviso: AvisoPedido): Promise<void> {
       conversationId: conv.id,
       wamid,
       type: "template",
-      body: `Hola ${params[0]}, recibimos tu pago de ${params[1]}. Tu pedido en luladev es el #${params[2]} y ya lo estamos alistando.`,
+      body: CUERPO_PEDIDO_PAGADO.replace(/\{\{(\d)\}\}/g, (_, i: string) => params[Number(i) - 1] ?? ""),
     });
     if (!wamid) await nota(db, p, NOTA_SIN_CONFIRMAR);
   } catch (e) {
