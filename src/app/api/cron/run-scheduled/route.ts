@@ -5,6 +5,7 @@ import { db } from "@/lib/db/client";
 import { campaignRecipients, campaigns } from "@/lib/db/schema";
 import { getWorker } from "@/lib/campaigns/worker";
 import { sweepAgentJobs } from "@/lib/agent/queue";
+import { cancelarCobrosVencidos } from "@/lib/tienda/cobro";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,6 +106,15 @@ export async function GET(req: Request) {
     }
   } catch (e) {
     console.error("[cron] campaigns error", e);
+  }
+
+  // Cobros de la tienda con el link vencido hace más de 48 h pasan a cancelado.
+  // Su propio try: un fallo aquí no debe tumbar la respuesta del cron.
+  try {
+    const cancelados = await cancelarCobrosVencidos(db, new Date());
+    if (cancelados > 0) console.log("[tienda] cobros vencidos cancelados", cancelados);
+  } catch (e) {
+    console.error("[tienda] cancelar cobros vencidos error", e);
   }
 
   // Turnos del agente vencidos sin timer (p. ej. tras un reinicio). No espera

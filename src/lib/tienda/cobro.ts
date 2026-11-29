@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import type { DB } from "@/lib/db/client";
 import { conversations, orders } from "@/lib/db/schema";
 import { sendText } from "@/lib/meta/client";
 import { recipientFrom } from "@/lib/meta/recipient";
@@ -324,4 +325,29 @@ export async function cobrar(ctx: ToolContext, pedidoId: string, clave: string):
   // Se guarda antes de enviar: si WhatsApp falla, el reintento reenvía este mismo link.
   await enviarAlCliente(ctx, textoResumen(bolsa, nombreEnvio, link));
   return { venceA: horaColombia(link.vence) };
+}
+
+/** Horas que se espera después de vencido el link antes de cancelar el pedido. */
+const HORAS_GRACIA_COBRO = 48;
+
+/**
+ * Cancela los pedidos de la tienda que siguen pendientes y cuyo link de pago
+ * venció hace más de 48 h. Los que no tienen vencimiento no se tocan.
+ * Devuelve cuántos canceló.
+ */
+export async function cancelarCobrosVencidos(db: DB, ahora = new Date()): Promise<number> {
+  const limite = new Date(ahora.getTime() - HORAS_GRACIA_COBRO * 3_600_000);
+  const filas = await db
+    .update(orders)
+    .set({ status: "cancelado" })
+    .where(
+      and(
+        eq(orders.status, "pendiente"),
+        eq(orders.paymentMethod, METODO),
+        isNotNull(orders.linkPagoVenceAt),
+        lt(orders.linkPagoVenceAt, limite),
+      ),
+    )
+    .returning({ id: orders.id });
+  return filas.length;
 }
