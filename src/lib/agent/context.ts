@@ -59,11 +59,14 @@ export function buildSystemPrompt(config: {
   knowledge?: string;
   customerProfile?: string;
   toolNames?: string[];
+  /** Ya le escribimos al cliente hace poco: el modelo no debe volver a saludar. */
+  conversacionEnCurso?: boolean;
 }): string {
   let out = `Eres ${config.name}, un asistente de WhatsApp.\n\n${config.systemPrompt}\n\n${GLOBAL_RULES}`;
   if (config.toolNames?.length) {
     out += buildOrderFlowRules(config.toolNames);
   }
+  if (config.conversacionEnCurso) out += CONVERSACION_EN_CURSO;
   if (config.customerProfile && config.customerProfile.trim()) {
     out += `\n\n## Ficha del cliente (lo que ya sabemos — úsala, no vuelvas a preguntar lo que ya está):\n${config.customerProfile.trim()}`;
   }
@@ -71,6 +74,42 @@ export function buildSystemPrompt(config: {
     out += `\n\nInformación de la empresa (úsala para responder; si la respuesta no está aquí, dilo o escala, no inventes):\n${config.knowledge.trim()}`;
   }
   return out;
+}
+
+/**
+ * Sin esto el modelo ve el historial pero no sabe que la conversación sigue
+ * abierta: con el nombre del cliente en la ficha y un prompt que dice "tu
+ * primera respuesta empieza con tu presentación", abre cada mensaje con
+ * "Hola Laura," como si arrancara de cero.
+ */
+const CONVERSACION_EN_CURSO = `\n\n## Conversación en curso
+Ya saludaste y te presentaste en esta conversación. NO vuelvas a saludar (nada de "Hola", "Hola <nombre>", "Buenas") ni a presentarte otra vez: responde directo a lo último que dijo el cliente, como quien sigue un chat que ya va andando. El nombre del cliente úsalo solo de vez en cuando, nunca para abrir cada mensaje.`;
+
+/** Tiempo sin escribirle al cliente tras el cual volver a saludar es natural. */
+export const VENTANA_CONVERSACION_MS = 12 * 60 * 60 * 1000;
+
+const MARCA = String.raw`(?:\*{1,2}|_{1,2})?`;
+const NOMBRE = String.raw`(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+(?:[\s-][A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?)?`;
+const SALUDO = String.raw`(?:[Hh]ola|[Bb]uenas\s+(?:tardes|noches)|[Bb]uen(?:os)?\s+d[ií]as|[Bb]uenas|[Hh]ey)`;
+// El saludo solo cuenta si lo cierra un signo o 👋 ("Hola Laura," "¡Hola!"):
+// así "Buenas noticias, …" u "Hola Recuerda que…" no se tocan.
+const SALUDO_INICIAL = new RegExp(
+  String.raw`^\s*${MARCA}\s*¡?\s*${SALUDO}${NOMBRE}\s*${MARCA}\s*(?:[,.!]+|👋)[\s,.!👋]*`,
+  "u",
+);
+
+/**
+ * Respaldo por si el modelo saluda igual estando la conversación en curso
+ * (los modelos chicos se pegan del nombre de la ficha): quita el saludo del
+ * comienzo y deja el resto con mayúscula inicial. Si no queda nada después del
+ * saludo, devuelve el texto tal cual.
+ */
+export function quitarSaludoRepetido(texto: string): string {
+  const m = texto.match(SALUDO_INICIAL);
+  if (!m) return texto;
+  const resto = texto.slice(m[0].length);
+  if (!/[\p{L}\p{N}]/u.test(resto)) return texto;
+  return resto.charAt(0).toUpperCase() + resto.slice(1);
 }
 
 export function toLlmHistory(

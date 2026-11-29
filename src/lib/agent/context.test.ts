@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSystemPrompt, toLlmHistory } from "./context";
+import { buildSystemPrompt, quitarSaludoRepetido, toLlmHistory } from "./context";
 
 describe("context", () => {
   it("arma el system prompt con persona + reglas", () => {
@@ -96,5 +96,42 @@ describe("context", () => {
     const knowledgeIdx = s.indexOf("Información de la empresa");
     expect(fichaIdx).toBeGreaterThan(-1);
     expect(knowledgeIdx).toBeGreaterThan(fichaIdx);
+  });
+
+  it("con la conversación en curso le dice al modelo que no vuelva a saludar", () => {
+    const enCurso = buildSystemPrompt({ name: "Lula", systemPrompt: "x", conversacionEnCurso: true });
+    expect(enCurso).toContain("## Conversación en curso");
+    expect(enCurso).toContain("NO vuelvas a saludar");
+    const nueva = buildSystemPrompt({ name: "Lula", systemPrompt: "x", conversacionEnCurso: false });
+    expect(nueva).not.toContain("## Conversación en curso");
+  });
+
+  describe("quitarSaludoRepetido", () => {
+    it.each([
+      ["Hola Laura, tengo dos opciones para iPhone", "Tengo dos opciones para iPhone"],
+      ["Hola, busqué y no tenemos el Samsung A17", "Busqué y no tenemos el Samsung A17"],
+      ["¡Hola Laura! Te envié las fotos", "Te envié las fotos"],
+      ["Hola Laura 👋 *Cargador UGREEN*: $95.000", "*Cargador UGREEN*: $95.000"],
+      ["Buenas tardes, sí tenemos audífonos", "Sí tenemos audífonos"],
+      ["Buenos días Laura. Ya revisé", "Ya revisé"],
+      ["Hola María José, ya revisé tu pedido", "Ya revisé tu pedido"],
+      ["Hola Ana-María, ya revisé tu pedido", "Ya revisé tu pedido"],
+      ["**Hola Laura**, tengo dos opciones", "Tengo dos opciones"],
+      ["¡Buenas! ¿Qué más necesitas?", "¿Qué más necesitas?"],
+    ])("%s → %s", (entrada, salida) => {
+      expect(quitarSaludoRepetido(entrada)).toBe(salida);
+    });
+
+    it("no toca respuestas que no empiezan saludando", () => {
+      expect(quitarSaludoRepetido("Sí, tenemos varias opciones")).toBe("Sí, tenemos varias opciones");
+      expect(quitarSaludoRepetido("Holanda no es destino de envío")).toBe("Holanda no es destino de envío");
+      expect(quitarSaludoRepetido("Buenas noticias, ya tenemos stock")).toBe("Buenas noticias, ya tenemos stock");
+      expect(quitarSaludoRepetido("Buena pregunta, sí trae cable")).toBe("Buena pregunta, sí trae cable");
+      expect(quitarSaludoRepetido("Hola Recuerda que cerramos a las 8")).toBe("Hola Recuerda que cerramos a las 8");
+    });
+
+    it("si la respuesta es solo el saludo, la deja igual", () => {
+      expect(quitarSaludoRepetido("¡Hola Laura! 👋")).toBe("¡Hola Laura! 👋");
+    });
   });
 });

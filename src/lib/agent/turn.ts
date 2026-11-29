@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { DB } from "@/lib/db/client";
 import { agentRuns, messages, conversations } from "@/lib/db/schema";
 import { recordOutboundMessage } from "@/lib/inbox/store";
 import { addNote } from "@/lib/inbox/notes";
 import { getAgentConfig } from "./config";
-import { buildSystemPrompt, toLlmHistory } from "./context";
+import { VENTANA_CONVERSACION_MS, buildSystemPrompt, quitarSaludoRepetido, toLlmHistory } from "./context";
 import { estimateCostCop, estimateEmbeddingCostCop } from "./cost";
 import { isOverCostCap } from "./guardrails";
 import { isPaused, pauseAgent } from "./pause";
@@ -90,6 +90,17 @@ export async function runAgentTurn(
     .limit(HISTORY_LIMIT);
   const lastInboundMsg = rows.find((m) => m.direction === "in");
   const lastInboundWamid = lastInboundMsg?.wamid ?? undefined;
+  // Ya le escribimos hace poco: la conversación sigue y no se vuelve a saludar.
+  // Consulta aparte: con más de HISTORY_LIMIT mensajes seguidos del cliente,
+  // nuestro último mensaje queda fuera del historial cargado.
+  const [ultimoSaliente] = await db
+    .select({ createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.direction, "out")))
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+  const conversacionEnCurso =
+    !!ultimoSaliente && Date.now() - ultimoSaliente.createdAt.getTime() < VENTANA_CONVERSACION_MS;
 
   // Resolve chat provider: from deps (test injection) or from gateway (org BYO key)
   let chatProvider: LlmProvider;
@@ -173,6 +184,7 @@ export async function runAgentTurn(
         customerProfile,
         knowledge,
         toolNames: tools.map((t) => t.name),
+        conversacionEnCurso,
       }),
       history,
       tools,
@@ -214,7 +226,7 @@ export async function runAgentTurn(
       // El modelo escribe markdown estándar por costumbre; WhatsApp lo muestra
       // crudo (`**así**`). Se traduce ANTES de enviar y se guarda lo mismo que
       // se envió, para que el historial refleje lo que vio el cliente.
-      const reply = toWhatsAppFormat(res.reply);
+      const reply = toWhatsAppFormat(conversacionEnCurso ? quitarSaludoRepetido(res.reply) : res.reply);
       const sent = await deps.sender({ to: deps.to, body: reply, replyTo: lastInboundWamid });
       await recordOutboundMessage(db, {
         orgId, conversationId, wamid: sent.wamid, type: "text", body: reply,

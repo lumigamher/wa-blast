@@ -4,7 +4,7 @@ import { agentRuns } from "@/lib/db/schema";
 import { getGatewayConfig } from "@/lib/ai/gateway/config";
 import { resolveChatProvider, resolveEmbeddingProvider } from "@/lib/ai/gateway/resolve";
 import { getAgentConfig } from "./config";
-import { buildSystemPrompt } from "./context";
+import { buildSystemPrompt, quitarSaludoRepetido } from "./context";
 import { estimateCostCop } from "./cost";
 import { isOverCostCap } from "./guardrails";
 import type { LlmMessage, LlmProvider } from "./providers/types";
@@ -102,6 +102,7 @@ export async function simulateAgentTurn(
     .filter((m) => m.text.trim())
     .map((m) => (m.role === "user" ? { role: "user", content: m.text } : { role: "assistant", content: m.text }));
   const ultimo = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
+  const conversacionEnCurso = history.some((m) => m.role === "assistant");
 
   let knowledge = "";
   if (typeof ultimo === "string" && ultimo.trim()) {
@@ -126,6 +127,7 @@ export async function simulateAgentTurn(
         systemPrompt: config.systemPrompt,
         knowledge,
         toolNames: tools.map((t) => t.name),
+        conversacionEnCurso,
       }),
       history,
       tools,
@@ -153,7 +155,7 @@ export async function simulateAgentTurn(
     if (res.status === "capped") {
       return { ok: true, reply: config.fallbackMessage, escalado: false, eventos, herramientas };
     }
-    return { ok: true, reply: res.reply ? toWhatsAppFormat(res.reply) : null, escalado: false, eventos, herramientas };
+    return { ok: true, reply: res.reply ? toWhatsAppFormat(conversacionEnCurso ? quitarSaludoRepetido(res.reply) : res.reply) : null, escalado: false, eventos, herramientas };
   } catch (e) {
     return { ok: false, error: `La IA no pudo responder (${model}): ${e instanceof Error ? e.message : "error desconocido"}` };
   }

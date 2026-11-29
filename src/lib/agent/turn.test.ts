@@ -50,6 +50,52 @@ describe("runAgentTurn", () => {
     expect(out.some((m) => m.direction === "out" && m.body === "Tenemos *audífonos* y *teclados*")).toBe(true);
   });
 
+  it("conversación en curso: no vuelve a saludar aunque el modelo salude", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const antes = new Date(Date.now() - 60_000);
+    await db.update(messages).set({ createdAt: new Date(Date.now() - 120_000) }).where(eq(messages.id, "m1"));
+    await db.insert(messages).values({ id: "m2", conversationId: "c1", orgId: "o1", direction: "out", wamid: "o0", type: "text", body: "Hola Laura, soy Bot 👋 ¿En qué te ayudo?", createdAt: antes });
+    await db.insert(messages).values({ id: "m3", conversationId: "c1", orgId: "o1", direction: "in", wamid: "w3", type: "text", body: "Necesito un cargador", createdAt: new Date() });
+    const vistos: string[] = [];
+    const base = makeFakeProvider([{ text: "Hola Laura, tengo dos cargadores", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { vistos.push(input.system); return base.chat(input); } };
+    const sender = vi.fn(async () => ({ wamid: "out2" }));
+    await runAgentTurn(db, "o1", "c1", { provider, sender, to: "+57300" });
+    expect(vistos[0]).toContain("## Conversación en curso");
+    expect(sender).toHaveBeenCalledWith({ to: "+57300", body: "Tengo dos cargadores", replyTo: "w3" });
+  });
+
+  it("con muchos mensajes seguidos del cliente sigue sabiendo que la conversación va en curso", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const t0 = Date.now() - 600_000;
+    await db.update(messages).set({ createdAt: new Date(t0) }).where(eq(messages.id, "m1"));
+    await db.insert(messages).values({ id: "s1", conversationId: "c1", orgId: "o1", direction: "out", wamid: "o0", type: "text", body: "Hola, soy Bot 👋", createdAt: new Date(t0 + 1000) });
+    for (let k = 0; k < 15; k++) {
+      await db.insert(messages).values({ id: `r${k}`, conversationId: "c1", orgId: "o1", direction: "in", wamid: `wr${k}`, type: "text", body: `producto ${k}`, createdAt: new Date(t0 + 2000 + k * 1000) });
+    }
+    const vistos: string[] = [];
+    const base = makeFakeProvider([{ text: "Hola Laura, te cuento", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { vistos.push(input.system); return base.chat(input); } };
+    const sender = vi.fn(async () => ({ wamid: "out3" }));
+    await runAgentTurn(db, "o1", "c1", { provider, sender, to: "+57300" });
+    expect(vistos[0]).toContain("## Conversación en curso");
+    expect(sender).toHaveBeenCalledWith({ to: "+57300", body: "Te cuento", replyTo: "wr14" });
+  });
+
+  it("primer mensaje de la conversación: deja el saludo", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const vistos: string[] = [];
+    const base = makeFakeProvider([{ text: "Hola, soy Bot 👋 ¿En qué te ayudo?", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { vistos.push(input.system); return base.chat(input); } };
+    const sender = vi.fn(async () => ({ wamid: "out1" }));
+    await runAgentTurn(db, "o1", "c1", { provider, sender, to: "+57300" });
+    expect(vistos[0]).not.toContain("## Conversación en curso");
+    expect(sender).toHaveBeenCalledWith({ to: "+57300", body: "Hola, soy Bot 👋 ¿En qué te ayudo?", replyTo: "w1" });
+  });
+
   it("agente OFF: no hace nada", async () => {
     const { db } = makeTestDb();
     await seed(db);
