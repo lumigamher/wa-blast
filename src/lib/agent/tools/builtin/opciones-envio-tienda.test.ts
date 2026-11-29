@@ -100,10 +100,10 @@ describe("opciones_envio_tienda", () => {
     for (const precio of ["8000", "12000", "8.000", "12.000"]) expect(json).not.toContain(precio);
     expect(r.data).toEqual({
       opciones: [
-        { n: 1, clave: "fija", nombre: "Envío Bucaramanga" },
-        { n: 2, clave: "t:interrapidisimo", nombre: "interrapidisimo" },
+        { n: 1, nombre: "Envío Bucaramanga" },
+        { n: 2, nombre: "interrapidisimo" },
       ],
-      siguiente: "Cuando el cliente elija, llama cobrar_en_tienda con la clave.",
+      siguiente: "Cuando el cliente elija, llama cobrar_en_tienda con el número de la opción que eligió.",
     });
 
     expect(vi.mocked(sendText)).toHaveBeenCalledTimes(1);
@@ -171,6 +171,7 @@ describe("opciones_envio_tienda", () => {
     expect(pedido?.linkPagoUrl).toBe(LINK.url);
     expect(pedido?.linkPagoVenceAt?.getTime()).toBe(Math.floor(VENCE.getTime() / 1000) * 1000);
     expect(JSON.parse(pedido?.shippingQuoteJson ?? "{}")).toEqual({
+      opciones: [{ clave: "t:interrapidisimo", nombre: "interrapidisimo" }],
       clave: "t:interrapidisimo",
       nombre: "interrapidisimo",
       precio: 12000,
@@ -323,14 +324,14 @@ describe("opciones_envio_tienda", () => {
     expect(pedido?.shippingQuoteJson).toBeNull();
     expect(JSON.parse(pedido?.shippingAddressJson ?? "{}").huella).toBeUndefined();
 
-    await expect(cobrar(ctx, pedido?.id ?? "", "fija")).rejects.toThrow(
+    await expect(cobrar(ctx, pedido?.id ?? "", 1)).rejects.toThrow(
       "Hay que volver a mostrar las opciones de envío: llama opciones_envio_tienda.",
     );
     expect(store.aplicarEnvio).not.toHaveBeenCalled();
     expect(store.crearLink).not.toHaveBeenCalled();
   });
 
-  it("bolsa nueva que falla al poner la dirección no acepta ninguna clave", async () => {
+  it("bolsa nueva que falla al poner la dirección no acepta ninguna opción", async () => {
     const { db, store, ctx } = await montar();
     store.ponerDireccion.mockRejectedValue(new ErrorTienda("La tienda respondió 400 en POST /carts/cart_1.", false));
 
@@ -338,19 +339,19 @@ describe("opciones_envio_tienda", () => {
     const [pedido] = await db.select().from(orders);
     expect(pedido?.medusaCartId).toBe("cart_1");
 
-    await expect(cobrar(ctx, pedido?.id ?? "", "t:interrapidisimo")).rejects.toThrow("llama opciones_envio_tienda");
+    await expect(cobrar(ctx, pedido?.id ?? "", 2)).rejects.toThrow("llama opciones_envio_tienda");
     expect(store.aplicarEnvio).not.toHaveBeenCalled();
     expect(store.crearLink).not.toHaveBeenCalled();
   });
 
-  it("con el link vencido se puede volver a cobrar con la misma clave", async () => {
+  it("con el link vencido se puede volver a cobrar con la misma opción", async () => {
     const { store, ctx, db } = await montar();
     store.opcionesDeEnvio.mockResolvedValue([OPCIONES[1]]);
     await opcionesEnvioTienda.run(DATOS, ctx);
     vi.clearAllMocks();
     const [pedido] = await db.select().from(orders);
 
-    await cobrar(ctx, pedido?.id ?? "", "t:interrapidisimo");
+    await cobrar(ctx, pedido?.id ?? "");
 
     expect(store.aplicarEnvio).toHaveBeenCalledTimes(1);
     expect(store.crearLink).toHaveBeenCalledTimes(1);

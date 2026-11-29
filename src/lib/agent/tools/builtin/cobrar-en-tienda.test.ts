@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
-import { conversations, organization, organizationSettings, orders } from "@/lib/db/schema";
+import { asc, eq } from "drizzle-orm";
+import { conversations, messages, organization, organizationSettings, orders } from "@/lib/db/schema";
+import { toLlmHistory } from "@/lib/agent/context";
 import { encrypt } from "@/lib/crypto/encrypt";
 import { sendText } from "@/lib/meta/client";
 import { ErrorTienda, type BolsaMedusa, type MedusaStore, tiendaDeOrg } from "@/lib/tienda/medusa-store";
-import { textoResumen } from "@/lib/tienda/mensajes";
+import { textoOpcionesEnvio, textoResumen } from "@/lib/tienda/mensajes";
 import { opcionesEnvioTienda } from "./opciones-envio-tienda";
 import { cobrarEnTienda } from "./cobrar-en-tienda";
 
@@ -101,7 +103,7 @@ describe("cobrar_en_tienda", () => {
     const { db, store, ctx, preparar } = await montar();
     await preparar();
 
-    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+    const r = await cobrarEnTienda.run({ opcion: 2 }, ctx);
 
     expect(r).toEqual({ ok: true, data: { enviado: true, venceA: "3:45 p. m.", nota: NOTA } });
     expect(JSON.stringify(r)).not.toContain("$");
@@ -112,6 +114,7 @@ describe("cobrar_en_tienda", () => {
     expect(pedido?.totalCop).toBe(BOLSA.total);
     expect(pedido?.linkPagoUrl).toBe(LINK.url);
     expect(JSON.parse(pedido?.shippingQuoteJson ?? "{}")).toEqual({
+      opciones: OPCIONES.map(({ clave, nombre }) => ({ clave, nombre })),
       clave: "t:interrapidisimo",
       nombre: "interrapidisimo",
       precio: 12000,
@@ -125,9 +128,9 @@ describe("cobrar_en_tienda", () => {
     const { db, store, ctx, preparar } = await montar();
     await preparar();
 
-    await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+    await cobrarEnTienda.run({ opcion: 2 }, ctx);
     store.linkVivo.mockResolvedValue(LINK);
-    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+    const r = await cobrarEnTienda.run({ opcion: 2 }, ctx);
 
     expect(r.ok).toBe(true);
     expect(store.crearLink).toHaveBeenCalledTimes(1);
@@ -141,7 +144,7 @@ describe("cobrar_en_tienda", () => {
     const msg = "Esa transportadora ya no está disponible. Muéstrale las opciones otra vez.";
     store.aplicarEnvio.mockRejectedValue(new ErrorTienda(msg, true));
 
-    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+    const r = await cobrarEnTienda.run({ opcion: 2 }, ctx);
 
     expect(r).toEqual({ ok: false, error: msg });
     expect(store.crearLink).not.toHaveBeenCalled();
@@ -151,7 +154,7 @@ describe("cobrar_en_tienda", () => {
   it("sin pedido pendiente de la tienda responde error", async () => {
     const { store, ctx } = await montar();
 
-    const r = await cobrarEnTienda.run({ clave: "fija" }, ctx);
+    const r = await cobrarEnTienda.run({ opcion: 1 }, ctx);
 
     expect(r.ok).toBe(false);
     if (r.ok) return;
@@ -159,17 +162,111 @@ describe("cobrar_en_tienda", () => {
     expect(store.crearLink).not.toHaveBeenCalled();
   });
 
-  it("volver a cobrar con la misma clave después de que venció el link", async () => {
+  it("volver a cobrar con la misma opción después de que venció el link", async () => {
     const { db, store, ctx, preparar } = await montar();
     await preparar();
 
-    expect((await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx)).ok).toBe(true);
+    expect((await cobrarEnTienda.run({ opcion: 2 }, ctx)).ok).toBe(true);
     // El link venció: linkVivo ya devuelve null. La clave sale del envío guardado.
     store.linkVivo.mockResolvedValue(null);
-    const r = await cobrarEnTienda.run({ clave: "t:interrapidisimo" }, ctx);
+    const r = await cobrarEnTienda.run({ opcion: 2 }, ctx);
 
     expect(r).toEqual({ ok: true, data: { enviado: true, venceA: "3:45 p. m.", nota: NOTA } });
     expect(store.crearLink).toHaveBeenCalledTimes(2);
     expect((await db.select().from(orders))[0]?.totalCop).toBe(BOLSA.total);
+  });
+
+  it("el número que eligió el cliente alcanza: el turno siguiente solo ve el historial guardado", async () => {
+    const { db, store, ctx, preparar } = await montar();
+    // Turno N: Lula manda las opciones. Lo único que queda es el mensaje en la bandeja.
+    await preparar();
+    // Turno N+1: el cliente responde "2".
+    await db.insert(messages).values({
+      id: "m-in",
+      conversationId: "c1",
+      orgId: "o1",
+      direction: "in",
+      type: "text",
+      body: "2",
+      createdAt: new Date(Date.now() + 60_000),
+    });
+    const filas = await db
+      .select({ direction: messages.direction, body: messages.body })
+      .from(messages)
+      .where(eq(messages.conversationId, "c1"))
+      .orderBy(asc(messages.createdAt));
+    const historial = toLlmHistory(filas);
+    expect(historial).toEqual([
+      { role: "assistant", content: textoOpcionesEnvio(OPCIONES) },
+      { role: "user", content: "2" },
+    ]);
+    // El historial no trae las claves internas: el modelo solo puede pasar el número.
+    expect(JSON.stringify(historial)).not.toContain("t:interrapidisimo");
+
+    const r = await cobrarEnTienda.run({ opcion: Number(historial.at(-1)?.content) }, ctx);
+
+    expect(r.ok).toBe(true);
+    expect(store.aplicarEnvio).toHaveBeenCalledWith("cart_1", "t:interrapidisimo", "Bucaramanga");
+    expect(store.crearLink).toHaveBeenCalledTimes(1);
+  });
+
+  it("una opción que no existe devuelve los números válidos y no cobra", async () => {
+    const { store, ctx, preparar } = await montar();
+    await preparar();
+
+    const r = await cobrarEnTienda.run({ opcion: 3 }, ctx);
+
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("1 y 2");
+    expect(store.aplicarEnvio).not.toHaveBeenCalled();
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
+
+  it("sin opción y con varias pide preguntarle al cliente", async () => {
+    const { store, ctx, preparar } = await montar();
+    await preparar();
+
+    const r = await cobrarEnTienda.run({}, ctx);
+
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("1 y 2");
+    expect(store.crearLink).not.toHaveBeenCalled();
+  });
+
+  it("sin opción y con una sola usa esa", async () => {
+    const { store, ctx } = await montar();
+    store.opcionesDeEnvio.mockResolvedValue([OPCIONES[1]]);
+    // Con una sola opción opciones_envio_tienda ya cobra; vence el link y se cobra otra vez sin número.
+    await opcionesEnvioTienda.run(DATOS, ctx);
+    store.aplicarEnvio.mockClear();
+
+    const r = await cobrarEnTienda.run({}, ctx);
+
+    expect(r.ok).toBe(true);
+    expect(store.aplicarEnvio).toHaveBeenCalledWith("cart_1", "t:interrapidisimo", "Bucaramanga");
+  });
+
+  it("con link vivo y otra opción reenvía el mismo link y avisa que no cambió", async () => {
+    const { store, ctx, preparar } = await montar();
+    await preparar();
+    await cobrarEnTienda.run({ opcion: 2 }, ctx);
+    store.linkVivo.mockResolvedValue(LINK);
+    vi.mocked(sendText).mockClear();
+
+    const r = await cobrarEnTienda.run({ opcion: 1 }, ctx);
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const data = r.data as { enviado: boolean; nota: string };
+    expect(data.enviado).toBe(true);
+    expect(data.nota).toContain("interrapidisimo");
+    expect(data.nota).toContain("ya tenía un link");
+    expect(store.crearLink).toHaveBeenCalledTimes(1);
+    expect(store.aplicarEnvio).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendText).mock.calls[0]?.[1]).toMatchObject({
+      body: textoResumen(BOLSA, "interrapidisimo", LINK),
+    });
   });
 });

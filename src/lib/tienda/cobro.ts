@@ -24,8 +24,18 @@ const METODO = "efipay_tienda";
 
 /** Lo que se guarda en `shippingAddressJson`: la dirección, el cliente y la huella de la bolsa. */
 type DireccionGuardada = DatosCobro["direccion"] & { nombre?: string; correo?: string; huella?: string };
-/** Lo que se guarda en `shippingQuoteJson`: las opciones mostradas, o la elegida al cobrar. */
-type EnvioGuardado = { opciones?: { clave: string; nombre: string }[]; clave?: string; nombre?: string };
+type OpcionGuardada = { clave: string; nombre: string };
+/**
+ * Lo que se guarda en `shippingQuoteJson`: las opciones en el orden en que se le mostraron
+ * al cliente (el número que responde es su posición) y, al cobrar, la elegida con su precio.
+ */
+export type EnvioGuardado = {
+  opciones?: OpcionGuardada[];
+  clave?: string;
+  nombre?: string;
+  precio?: number;
+  guia?: { numero: string; url?: string | null; transportadora?: string | null };
+};
 
 type Pedido = typeof orders.$inferSelect;
 
@@ -267,41 +277,66 @@ export async function reenviarLinkVivo(ctx: ToolContext, pedidoId: string): Prom
   return reenviar(ctx, store, p, vivo);
 }
 
-/**
- * Nombre de la opción elegida. Solo vale una clave de las opciones guardadas, o la misma
- * con la que ya se cobró (link vencido). Sin eso, la bolsa no quedó lista para cobrar.
- */
-function nombreDeEnvio(guardado: EnvioGuardado | null, clave: string): string {
-  if (guardado?.opciones?.length) {
-    const o = guardado.opciones.find((x) => x.clave === clave);
-    if (!o)
-      throw new ErrorTienda(
-        "Esa clave no es una de las opciones de envío que se le mostraron al cliente. Usa una de esas claves.",
-        false,
-      );
-    return o.nombre;
-  }
-  if (guardado?.clave === clave && guardado.nombre) return guardado.nombre;
-  throw new ErrorTienda("Hay que volver a mostrar las opciones de envío: llama opciones_envio_tienda.", false);
+/** "1", "1 y 2", "1, 2 y 3". */
+function numerosValidos(n: number): string {
+  const nums = Array.from({ length: n }, (_, i) => String(i + 1));
+  return nums.length <= 1 ? (nums[0] ?? "") : `${nums.slice(0, -1).join(", ")} y ${nums.at(-1)}`;
 }
+
+/**
+ * La opción que eligió el cliente por su número (1 = la primera que se le mostró).
+ * Sin número solo vale si hubo una sola opción. Sin opciones guardadas, la bolsa no quedó lista.
+ */
+function opcionElegida(guardado: EnvioGuardado | null, opcion: number | undefined): OpcionGuardada {
+  const ops = guardado?.opciones ?? [];
+  if (!ops.length)
+    throw new ErrorTienda("Hay que volver a mostrar las opciones de envío: llama opciones_envio_tienda.", false);
+  if (opcion === undefined) {
+    if (ops.length === 1 && ops[0]) return ops[0];
+    throw new ErrorTienda(
+      `Falta el número de la opción de envío que eligió el cliente: ${numerosValidos(ops.length)}. Pregúntale cuál quiere.`,
+      false,
+    );
+  }
+  const o = Number.isInteger(opcion) && opcion >= 1 ? ops[opcion - 1] : undefined;
+  if (!o)
+    throw new ErrorTienda(
+      `La opción ${opcion} no existe. Las opciones válidas son ${numerosValidos(ops.length)}.`,
+      false,
+    );
+  return o;
+}
+
+export type ResultadoCobro = {
+  venceA: string;
+  /** El cliente pidió otra opción pero ya había un link vivo: se reenvió ese, con este envío. */
+  linkPrevioCon?: string;
+};
 
 /**
  * Aplica el envío elegido, crea el link de Efipay, guarda las cifras de Medusa en el pedido
  * y le manda al cliente el resumen. Si ya hay link vivo, solo reenvía ese resumen.
  */
-export async function cobrar(ctx: ToolContext, pedidoId: string, clave: string): Promise<{ venceA: string }> {
+export async function cobrar(ctx: ToolContext, pedidoId: string, opcion?: number): Promise<ResultadoCobro> {
   const p = await pedidoDeTienda(ctx, pedidoId);
   const store = await tienda(ctx);
+  const guardado = leer<EnvioGuardado>(p.shippingQuoteJson);
   const vivo = await store.linkVivo(p.medusaCartId);
-  if (vivo) return reenviar(ctx, store, p, vivo);
+  if (vivo) {
+    // Mientras haya link vivo no se cobra otra cosa: se reenvía ese y se avisa si pidió otra opción.
+    const r = await reenviar(ctx, store, p, vivo);
+    const pedida = opcion === undefined ? undefined : guardado?.opciones?.[opcion - 1]?.clave;
+    if (opcion !== undefined && pedida !== guardado?.clave) return { ...r, linkPrevioCon: guardado?.nombre ?? "Envío" };
+    return r;
+  }
 
-  const nombreEnvio = nombreDeEnvio(leer<EnvioGuardado>(p.shippingQuoteJson), clave);
+  const elegida = opcionElegida(guardado, opcion);
   const dir = leer<DireccionGuardada>(p.shippingAddressJson);
   if (!dir?.ciudad || !dir.nombre || !dir.correo)
     throw new ErrorTienda("Al pedido le faltan los datos del cliente. Vuelve a llamar opciones_envio_tienda.", false);
   const celular10 = celularColombiano((await conversacion(ctx)).phone);
 
-  await store.aplicarEnvio(p.medusaCartId, clave, dir.ciudad);
+  await store.aplicarEnvio(p.medusaCartId, elegida.clave, dir.ciudad);
   const link = await store.crearLink(p.medusaCartId, { nombre: dir.nombre, correo: dir.correo, celular: celular10 });
   const bolsa = await store.leerBolsa(p.medusaCartId);
 
@@ -319,14 +354,20 @@ export async function cobrar(ctx: ToolContext, pedidoId: string, clave: string):
         })),
       ),
       totalCop: bolsa.total,
-      shippingQuoteJson: JSON.stringify({ clave, nombre: nombreEnvio, precio: bolsa.shipping_total }),
+      // Las opciones se quedan: si el link vence, el cliente vuelve a elegir por el mismo número.
+      shippingQuoteJson: JSON.stringify({
+        opciones: guardado?.opciones,
+        clave: elegida.clave,
+        nombre: elegida.nombre,
+        precio: bolsa.shipping_total,
+      } satisfies EnvioGuardado),
       linkPagoUrl: link.url,
       linkPagoVenceAt: link.vence,
     })
     .where(eq(orders.id, p.id));
 
   // Se guarda antes de enviar: si WhatsApp falla, el reintento reenvía este mismo link.
-  await enviarAlCliente(ctx, textoResumen(bolsa, nombreEnvio, link));
+  await enviarAlCliente(ctx, textoResumen(bolsa, elegida.nombre, link));
   return { venceA: horaColombia(link.vence) };
 }
 

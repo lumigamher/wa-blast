@@ -83,17 +83,16 @@ export const opcionesEnvioTienda: AgentTool = {
         const { venceA } = await reenviarLinkVivo(ctx, r.pedidoId);
         return { ok: true, data: { enviado: true, venceA, nota: NOTA } };
       }
-      const [unica] = r.opciones;
-      if (r.opciones.length === 1 && unica) {
-        const { venceA } = await cobrar(ctx, r.pedidoId, unica.clave);
+      if (r.opciones.length === 1) {
+        const { venceA } = await cobrar(ctx, r.pedidoId);
         return { ok: true, data: { enviado: true, venceA, nota: NOTA } };
       }
       await enviarAlCliente(ctx, textoOpcionesEnvio(r.opciones));
       return {
         ok: true,
         data: {
-          opciones: r.opciones.map((o, i) => ({ n: i + 1, clave: o.clave, nombre: o.nombre })),
-          siguiente: "Cuando el cliente elija, llama cobrar_en_tienda con la clave.",
+          opciones: r.opciones.map((o, i) => ({ n: i + 1, nombre: o.nombre })),
+          siguiente: "Cuando el cliente elija, llama cobrar_en_tienda con el número de la opción que eligió.",
         },
       };
     } catch (e) {
