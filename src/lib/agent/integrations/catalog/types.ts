@@ -10,6 +10,8 @@ export type ProductImage = {
   url: string;
   label?: string | null;
   variantId?: string | null;
+  /** Otras variantes que comparten esta foto (p. ej. Rojo/S y Rojo/M). */
+  variantIds?: string[];
 };
 
 export type Product = {

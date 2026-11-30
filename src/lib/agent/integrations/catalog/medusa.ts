@@ -19,6 +19,7 @@ type MedusaVariant = {
   inventory_quantity?: unknown;
   allow_backorder?: unknown;
   manage_inventory?: unknown;
+  thumbnail?: unknown;
 };
 type MedusaProduct = {
   id?: unknown;
@@ -29,7 +30,11 @@ type MedusaProduct = {
   images?: { url?: unknown }[];
 };
 
-const FIELDS_BASE = "*variants.calculated_price,*images";
+const FIELDS_LEGADO = "*variants.calculated_price,*images";
+// La foto de cada color vive en `variants.thumbnail` (en `variants.images` Medusa
+// repite todas las del producto). Sin ella se mandaba la foto plateada con el
+// pie "Borgoña". Versiones viejas de Medusa no tienen el campo: por eso el legado.
+const FIELDS_BASE = `${FIELDS_LEGADO},+variants.thumbnail`;
 // Medusa v2 no devuelve el inventario si no se pide: sin `+variants.inventory_quantity`
 // toda variante con inventario administrado se veía en 0 (agotada).
 const FIELDS = `${FIELDS_BASE},+variants.inventory_quantity`;
@@ -39,18 +44,24 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
   const headers = { "x-publishable-api-key": cfg.publishableKey };
   let cachedRegionId: string | null = cfg.regionId?.trim() ? cfg.regionId.trim() : null;
 
-  async function fetchJson(path: string) {
+  /** `rechazada`: Medusa respondió 4xx (p. ej. un campo que su versión no conoce). */
+  async function pedir(path: string): Promise<{ data: unknown; rechazada: boolean }> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${base}${path}`, { headers, signal: controller.signal });
-      if (!res.ok) return null;
-      return await res.json();
+      if (!res.ok) return { data: null, rechazada: res.status >= 400 && res.status < 500 };
+      return { data: await res.json(), rechazada: false };
     } catch {
-      return null;
+      return { data: null, rechazada: false };
     } finally {
       clearTimeout(timeoutId);
     }
+  }
+
+  async function fetchJson(path: string) {
+    // biome-ignore lint/suspicious/noExplicitAny: respuesta JSON de Medusa sin tipar
+    return (await pedir(path)).data as any;
   }
 
   /**
@@ -59,9 +70,15 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
    * con inventario administrado quedan como agotadas) para que el catálogo no se caiga.
    */
   async function fetchProductos(path: string, params: Record<string, string>) {
-    const conInventario = await fetchJson(`${path}?${new URLSearchParams({ ...params, fields: FIELDS })}`);
-    if (conInventario) return conInventario;
-    return fetchJson(`${path}?${new URLSearchParams({ ...params, fields: FIELDS_BASE })}`);
+    // Solo se baja a la siguiente consulta si Medusa RECHAZÓ los campos (4xx);
+    // si se cayó la red o el servidor, reintentar solo suma espera al cliente.
+    for (const fields of [FIELDS, FIELDS_BASE, FIELDS_LEGADO]) {
+      const r = await pedir(`${path}?${new URLSearchParams({ ...params, fields })}`);
+      // biome-ignore lint/suspicious/noExplicitAny: respuesta JSON de Medusa sin tipar
+      if (r.data) return r.data as any;
+      if (!r.rechazada) return null;
+    }
+    return null;
   }
 
   async function resolveRegionId(): Promise<string | null> {
@@ -103,6 +120,22 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
     const priceCop = Math.min(...variants.map((v) => v.priceCop));
     const images: ProductImage[] = [];
     if (raw?.thumbnail) images.push({ url: String(raw.thumbnail) });
+    // Foto propia de cada variante (el color), marcada con su variantId.
+    for (const rv of raw?.variants ?? []) {
+      const variante = variants.find((v) => v.id === String(rv?.id ?? ""));
+      if (!variante || !rv?.thumbnail) continue;
+      const url = String(rv.thumbnail);
+      const idx = images.findIndex((i) => i.url === url);
+      const actual = idx >= 0 ? images[idx] : null;
+      if (!actual) {
+        images.push({ url, label: variante.label, variantId: variante.id });
+      } else if (!actual.variantId) {
+        images[idx] = { ...actual, label: variante.label, variantId: variante.id };
+      } else {
+        // Rojo/S y Rojo/M comparten foto: las dos tienen que encontrarla.
+        images[idx] = { ...actual, variantIds: [...(actual.variantIds ?? []), variante.id] };
+      }
+    }
     for (const img of raw?.images ?? []) {
       if (img?.url) {
         const url = String(img.url);

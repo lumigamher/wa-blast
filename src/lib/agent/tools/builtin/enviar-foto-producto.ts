@@ -13,12 +13,46 @@ import { conversations } from "@/lib/db/schema";
 import { toJpeg, isWhatsAppImageMime } from "@/lib/media/transcode";
 import type { AgentTool } from "../types";
 import { recordOutboundMedia } from "./_record-outbound";
+import type { ProductVariant } from "../../integrations/catalog/types";
+import { colorParecido } from "../../catalog/colores";
 
 const schema = z.object({
   productId: z.string().optional(),
   query: z.string().optional(),
+  variantId: z.string().optional(),
   variantLabel: z.string().optional(),
 });
+
+function normalizar(s: string): string {
+  return s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Encuentra la variante que pidió el modelo: por id, por nombre exacto, por
+ * nombre contenido ("borgona" → "Borgoña"), y por último por color común
+ * ("lila" → la variante cuyo colorParecido dice lila).
+ */
+export function elegirVariante(
+  variants: ProductVariant[],
+  pedido: { variantId?: string; variantLabel?: string },
+): ProductVariant | null {
+  if (pedido.variantId) {
+    const v = variants.find((x) => x.id === pedido.variantId);
+    if (v) return v;
+  }
+  const buscado = pedido.variantLabel ? normalizar(pedido.variantLabel) : "";
+  if (!buscado) return null;
+  const conNombre = variants.map((v) => ({ v, n: normalizar(v.label) }));
+  const exacta = conNombre.find((x) => x.n === buscado);
+  if (exacta) return exacta.v;
+  const contenida = conNombre.find((x) => x.n && (x.n.includes(buscado) || buscado.includes(x.n)));
+  if (contenida) return contenida.v;
+  const porColor = variants.find((v) => {
+    const parecido = colorParecido(v.label);
+    return parecido ? normalizar(parecido).includes(buscado) : false;
+  });
+  return porColor ?? null;
+}
 
 /** Construye la caption de la imagen con nombre, variante, precio y descripción. */
 export function buildCaption(
@@ -86,7 +120,7 @@ export async function resolverFotoProducto(
   | { product: { name: string; priceCop: number; description?: string | null }; url: string; caption: string }
   | { error: string }
 > {
-  const { productId, query, variantLabel } = schema.parse(args);
+  const { productId, query, variantId, variantLabel } = schema.parse(args);
 
   // 1. Load catalog config
   const cfg = await getCatalogConfig(ctx.db, ctx.orgId);
@@ -123,34 +157,44 @@ export async function resolverFotoProducto(
   }
 
   let selectedImage = product.images[0];
+  let variante: ProductVariant | null = null;
 
-  // If variant label is specified, try to find matching image
-  if (variantLabel && product.variants) {
-    const variant = product.variants.find(
-      (v) => v.label.toLowerCase().includes(variantLabel.toLowerCase()),
-    );
-    if (variant) {
-      const variantImage = product.images.find((img) => img.variantId === variant.id);
-      if (variantImage) {
-        selectedImage = variantImage;
-      }
+  // Producto sin variantes: se manda la foto general (el pie igual nombra lo pedido).
+  if ((variantId || variantLabel) && product.variants?.length) {
+    variante = elegirVariante(product.variants, { variantId, variantLabel });
+    if (!variante) {
+      // Mandar la foto general con el pie de otro color confunde al cliente:
+      // mejor que el modelo reintente con el nombre real de la variante.
+      const nombres = product.variants.map((v) => v.label).filter(Boolean).join(", ");
+      return {
+        error: nombres
+          ? `No encontré la variante «${variantLabel ?? variantId}». Las variantes son: ${nombres}. Pasa el variantId o el nombre exacto.`
+          : `«${product.name}» no tiene variantes de color ni talla: manda la foto sin variante.`,
+      };
     }
+    const id = variante.id;
+    const fotoVariante = product.images.find((img) => img.variantId === id || img.variantIds?.includes(id));
+    if (fotoVariante) selectedImage = fotoVariante;
   }
 
-  return { product, url: selectedImage.url, caption: buildCaption(product, variantLabel) };
+  const pie = variante
+    ? buildCaption({ ...product, priceCop: variante.priceCop }, variante.label || variantLabel)
+    : buildCaption(product, variantLabel);
+  return { product, url: selectedImage.url, caption: pie };
 }
 
 export const enviarFotoProducto: AgentTool = {
   name: "enviar_foto_producto",
   description:
-    "Envía al cliente la foto de un producto (o de una variante específica) por WhatsApp. Úsalo cuando el cliente quiere ver el producto.",
+    "Envía al cliente la foto de un producto o de una variante (color, capacidad, talla) por WhatsApp, con su precio. Si el cliente habla de un color o variante, pasa SIEMPRE el variantId que dio buscar_producto (o su nombre exacto): así llega la foto de ese color y no la general.",
   paramsSchema: schema,
   jsonSchema: {
     type: "object",
     properties: {
       productId: { type: "string", description: "ID del producto (opcional si hay query)" },
       query: { type: "string", description: "Nombre del producto a buscar (opcional si hay productId)" },
-      variantLabel: { type: "string", description: "Etiqueta de variante específica (ej: 'Talla L')" },
+      variantId: { type: "string", description: "ID de la variante que dio buscar_producto (lo más seguro)" },
+      variantLabel: { type: "string", description: "Nombre exacto de la variante como viene en el catálogo (ej: 'Borgoña', 'Talla L')" },
     },
   },
   escalates: false,

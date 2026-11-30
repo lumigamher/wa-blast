@@ -172,4 +172,88 @@ describe("medusa catalog", () => {
     expect(p?.id).toBe("prod_1");
     expect(p?.priceCop).toBe(179900);
   });
+
+  it("la foto de cada color (variants.thumbnail) queda marcada con su variantId", async () => {
+    const IPHONE = {
+      products: [
+        {
+          id: "prod_ip",
+          title: "iPhone 18 Pro Max 256 GB",
+          thumbnail: "https://cdn/ip-1.png",
+          images: [{ url: "https://cdn/ip-1.png" }, { url: "https://cdn/ip-2.png" }, { url: "https://cdn/ip-3.png" }],
+          variants: [
+            { id: "v_plata", title: "Plata", thumbnail: "https://cdn/ip-1.png", calculated_price: { calculated_amount: 6000000 } },
+            { id: "v_glaciar", title: "Glaciar", thumbnail: "https://cdn/ip-2.png", calculated_price: { calculated_amount: 6000000 } },
+            { id: "v_borgona", title: "Borgoña", thumbnail: "https://cdn/ip-3.png", calculated_price: { calculated_amount: 6000000 } },
+          ],
+        },
+      ],
+    };
+    const fetchMock = mockFetch((url) => (url.includes("/store/regions") ? { regions: [{ id: "reg_1" }] } : IPHONE));
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.x.com", publishableKey: "pk" });
+    const [p] = await cat.search({ query: "iphone" });
+
+    expect(p.images).toHaveLength(3);
+    expect(p.images[0].url).toBe("https://cdn/ip-1.png");
+    expect(p.images.find((i) => i.variantId === "v_borgona")?.url).toBe("https://cdn/ip-3.png");
+    expect(p.images.find((i) => i.variantId === "v_glaciar")?.url).toBe("https://cdn/ip-2.png");
+    const pedido = new URL(String(fetchMock.mock.calls.find((c) => String(c[0]).includes("/store/products"))?.[0]));
+    expect(pedido.searchParams.get("fields")).toContain("+variants.thumbnail");
+  });
+
+  it("si Medusa rechaza los campos nuevos, cae a la consulta legado sin romper el catálogo", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("/store/regions")) {
+        return Promise.resolve(new Response(JSON.stringify({ regions: [{ id: "reg_1" }] }), { status: 200 }));
+      }
+      const fields = url.searchParams.get("fields") ?? "";
+      if (fields.includes("+variants.thumbnail")) return Promise.resolve(new Response("{}", { status: 400 }));
+      return Promise.resolve(new Response(JSON.stringify(PRODUCTS), { status: 200 }));
+    });
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.x.com", publishableKey: "pk" });
+    const res = await cat.search({ query: "teclado" });
+    expect(res).toHaveLength(1);
+  });
+
+  it("color × talla: las tallas que comparten la foto del color la encuentran todas", async () => {
+    const CAMISA = {
+      products: [
+        {
+          id: "prod_c",
+          title: "Camisa",
+          thumbnail: "https://cdn/c-azul.png",
+          images: [{ url: "https://cdn/c-azul.png" }, { url: "https://cdn/c-rojo.png" }],
+          variants: [
+            { id: "az_s", title: "Azul / S", thumbnail: "https://cdn/c-azul.png", calculated_price: { calculated_amount: 50000 } },
+            { id: "ro_s", title: "Rojo / S", thumbnail: "https://cdn/c-rojo.png", calculated_price: { calculated_amount: 50000 } },
+            { id: "ro_m", title: "Rojo / M", thumbnail: "https://cdn/c-rojo.png", calculated_price: { calculated_amount: 50000 } },
+          ],
+        },
+      ],
+    };
+    mockFetch((url) => (url.includes("/store/regions") ? { regions: [{ id: "reg_1" }] } : CAMISA));
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.x.com", publishableKey: "pk" });
+    const [p] = await cat.search({ query: "camisa" });
+    const foto = (id: string) => p.images.find((i) => i.variantId === id || i.variantIds?.includes(id))?.url;
+    expect(foto("ro_s")).toBe("https://cdn/c-rojo.png");
+    expect(foto("ro_m")).toBe("https://cdn/c-rojo.png");
+    expect(foto("az_s")).toBe("https://cdn/c-azul.png");
+    expect(p.images).toHaveLength(2);
+  });
+
+  it("si Medusa está caído no repite la consulta tres veces", async () => {
+    let productos = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/store/regions")) {
+        return Promise.resolve(new Response(JSON.stringify({ regions: [{ id: "reg_1" }] }), { status: 200 }));
+      }
+      productos++;
+      return Promise.resolve(new Response("{}", { status: 503 }));
+    });
+    const cat = makeMedusaCatalog({ backendUrl: "https://api.x.com", publishableKey: "pk" });
+    expect(await cat.search({ query: "x" })).toEqual([]);
+    expect(productos).toBe(1);
+  });
 });

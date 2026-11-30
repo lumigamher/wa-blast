@@ -117,8 +117,9 @@ Ya saludaste y te presentaste en esta conversación. NO vuelvas a saludar (nada 
  * Los catálogos usan nombres comerciales de color y el cliente pide colores
  * comunes: sin esto el modelo responde "no hay lila" teniendo uno parecido.
  */
-const COLORES_RULES = `\n\n## Colores: ofrece el más parecido
-Los colores del catálogo tienen nombres comerciales (Glaciar, Borgoña, Medianoche…) y el cliente pide colores comunes (azul, lila, rosado). Cuando pida un color que no aparece con ese nombre exacto, NO le digas que no hay: busca el producto sin el color, mira el colorParecido de cada variante y ofrécele la que más se acerque ("el más parecido al lila es el Glaciar, un azul muy clarito; te mando la foto"), y mándale la foto de esa variante con enviar_foto_producto para que vea el tono. Si dos se parecen, manda las dos. Solo si ninguna se parece ni de lejos, dile con naturalidad qué colores hay y mándale las fotos.`;
+const COLORES_RULES = `\n\n## Variantes y colores
+Muchos productos vienen en variantes (color, capacidad, talla) y cada una tiene su id, su precio y a veces su propia foto. Trabaja siempre con la variante concreta: cotiza el precio de esa variante, manda su foto con enviar_foto_producto pasando su variantId, y usa ese mismo variantId al sumar, cotizar el envío o armar el pedido.
+Los colores del catálogo tienen nombres comerciales (Glaciar, Borgoña, Medianoche…) y el cliente pide colores comunes (azul, lila, rosado). Cuando pida un color que no aparece con ese nombre exacto, NO le digas que no hay y NO le preguntes cuál quiere: busca el producto sin el color, mira el colorParecido de cada variante, escoge tú la UNA que más se acerque y díselo con seguridad ("creo que te refieres al Borgoña, te mando la foto"), y en ese mismo turno mándale la foto de esa variante. Si después no le gusta, le muestras otra. Solo si ninguna se parece ni de lejos, dile con naturalidad qué colores hay.`;
 
 /**
  * Cada atención arranca de cero, pero la ficha queda: el agente la va llenando
