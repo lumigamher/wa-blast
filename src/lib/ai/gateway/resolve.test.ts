@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
 import { aiGateway, organization } from "@/lib/db/schema";
 import { saveGatewayConfig } from "./config";
@@ -137,4 +137,52 @@ describe("gateway resolve", () => {
     const r = await resolveChatProvider(db, "o1");
     expect(r.ok).toBe(false);
   });
+
+  it("con respaldo en otro proveedor: Claude principal y OpenAI de respaldo", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await saveGatewayConfig(db, "o1", {
+      chatProvider: "anthropic",
+      chatModel: "claude-haiku-5-5",
+      fallbackProvider: "openai",
+      fallbackModel: "gpt-5.6-luna",
+      anthropicKey: "sk-ant-x",
+      openaiKey: "sk-x",
+    });
+    const r = await resolveChatProvider(db, "o1");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.model).toBe("claude-haiku-5-5");
+      expect(typeof r.provider.chatRespaldo).toBe("function");
+    }
+  });
+
+  it("respaldo en otro proveedor sin su llave: el principal sigue solo", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await saveGatewayConfig(db, "o1", {
+      chatProvider: "anthropic",
+      chatModel: "claude-haiku-5-5",
+      fallbackProvider: "openai",
+      fallbackModel: "gpt-5.6-luna",
+      anthropicKey: "sk-ant-x",
+    });
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const r = await resolveChatProvider(db, "o1");
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.provider.chatRespaldo).toBeUndefined();
+    spy.mockRestore();
+  });
+
+  it("al guardar valida el modelo de respaldo contra SU proveedor", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
+    await expect(
+      saveGatewayConfig(db, "o1", { chatProvider: "anthropic", chatModel: "claude-haiku-5-5", fallbackProvider: "openai", fallbackModel: "claude-sonnet-5-5" }),
+    ).rejects.toThrow("El modelo de respaldo");
+    await expect(
+      saveGatewayConfig(db, "o1", { chatProvider: "anthropic", chatModel: "claude-haiku-5-5", fallbackProvider: "inventado" as never }),
+    ).rejects.toThrow("Proveedor de respaldo no válido");
+  });
 });
+

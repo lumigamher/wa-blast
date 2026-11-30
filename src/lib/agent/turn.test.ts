@@ -458,4 +458,16 @@ describe("runAgentTurn", () => {
     expect(system).toContain("## El cliente vuelve a escribir después de una pausa");
     expect(system).not.toContain("## Conversación en curso");
   });
+
+  it("si lo último del chat ya es nuestro no corre el modelo (Anthropic rechaza ese historial)", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.insert(messages).values({ id: "q2", conversationId: "c1", orgId: "o1", direction: "out", wamid: "oq", type: "text", body: "Ya te respondí todo", createdAt: new Date(Date.now() + 1000) });
+    const chat = vi.fn();
+    const sender = vi.fn();
+    await runAgentTurn(db, "o1", "c1", { provider: { chat }, sender, to: "+57300" });
+    expect(chat).not.toHaveBeenCalled();
+    expect(sender).not.toHaveBeenCalled();
+  });
 });
+

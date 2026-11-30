@@ -35,6 +35,7 @@ export default async function Page() {
           }}
           customBaseUrl={cfg?.customBaseUrl ?? ""}
           fallbackModel={cfg?.fallbackModel ?? ""}
+          fallbackProvider={cfg?.fallbackProvider ?? ""}
         />
       </fieldset>
     </div>

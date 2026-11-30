@@ -161,4 +161,35 @@ describe("runAgentLoop", () => {
     expect(res.reply).toBe("Hubo un problema, lo reviso.");
     expect(res.steps[0]?.result).toEqual({ ok: false, error: "boom" });
   });
+
+  it("si el modelo escribió la respuesta junto a una herramienta y termina vacío, se usa ese texto", async () => {
+    const provider = makeFakeProvider([
+      {
+        text: "Tengo el AJAZZ AK820 V2 en $180.000",
+        toolCalls: [{ id: "t1", name: "calcular_total", argsJson: JSON.stringify({ items: [{ nombre: "x", cantidad: 1, precioUnitario: 1 }] }) }],
+        usage: { promptTokens: 1, completionTokens: 1 },
+      },
+      { text: "", toolCalls: [], usage: { promptTokens: 1, completionTokens: 0 } },
+    ]);
+    const r = await runAgentLoop({ provider, model: "m", temperature: 0, system: "s", history: [{ role: "user", content: "teclados" }], tools: [calcularTotal], maxSteps: 5, ctx });
+    expect(r.status).toBe("ok");
+    expect(r.reply).toBe("Tengo el AJAZZ AK820 V2 en $180.000");
+  });
+
+  it("vacío de verdad: pide la respuesta al respaldo si hay uno", async () => {
+    const base = makeFakeProvider([{ text: null, toolCalls: [], usage: { promptTokens: 1, completionTokens: 0 } }]);
+    const vistos: string[] = [];
+    const provider = {
+      chat: base.chat,
+      async chatRespaldo(input: Parameters<typeof base.chat>[0]) {
+        vistos.push(input.system);
+        return { text: "Hola, ¿en qué te ayudo?", toolCalls: [], usage: { promptTokens: 2, completionTokens: 3 } };
+      },
+    };
+    const r = await runAgentLoop({ provider, model: "m", temperature: 0, system: "s", history: [{ role: "user", content: "hola" }], tools: [], maxSteps: 3, ctx });
+    expect(r.reply).toBe("Hola, ¿en qué te ayudo?");
+    expect(vistos).toEqual(["s"]);
+    expect(r.usage).toEqual({ promptTokens: 3, completionTokens: 3 });
+  });
 });
+

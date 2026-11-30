@@ -92,6 +92,7 @@ export function buildSystemPrompt(config: {
   if (config.ahora) out += lineaFechaActual(config.ahora);
   if (config.conversacionEnCurso) out += CONVERSACION_EN_CURSO;
   if (config.retomaDesde && config.ahora) out += notaRetoma(config.retomaDesde, config.ahora);
+  if (config.toolNames?.includes("buscar_producto")) out += COLORES_RULES;
   if (config.toolNames?.includes("recopilar_datos")) out += FICHA_RULES;
   if (config.customerProfile && config.customerProfile.trim()) {
     if (!config.conversacionEnCurso) out += CLIENTE_CONOCIDO;
@@ -111,6 +112,13 @@ export function buildSystemPrompt(config: {
  */
 const CONVERSACION_EN_CURSO = `\n\n## Conversación en curso
 Ya saludaste y te presentaste en esta conversación. NO vuelvas a saludar (nada de "Hola", "Hola <nombre>", "Buenas") ni a presentarte otra vez: responde directo a lo último que dijo el cliente, como quien sigue un chat que ya va andando. El nombre del cliente úsalo solo de vez en cuando, nunca para abrir cada mensaje.`;
+
+/**
+ * Los catálogos usan nombres comerciales de color y el cliente pide colores
+ * comunes: sin esto el modelo responde "no hay lila" teniendo uno parecido.
+ */
+const COLORES_RULES = `\n\n## Colores: ofrece el más parecido
+Los colores del catálogo tienen nombres comerciales (Glaciar, Borgoña, Medianoche…) y el cliente pide colores comunes (azul, lila, rosado). Cuando pida un color que no aparece con ese nombre exacto, NO le digas que no hay: busca el producto sin el color, mira el colorParecido de cada variante y ofrécele la que más se acerque ("el más parecido al lila es el Glaciar, un azul muy clarito; te mando la foto"), y mándale la foto de esa variante con enviar_foto_producto para que vea el tono. Si dos se parecen, manda las dos. Solo si ninguna se parece ni de lejos, dile con naturalidad qué colores hay y mándale las fotos.`;
 
 /**
  * Cada atención arranca de cero, pero la ficha queda: el agente la va llenando

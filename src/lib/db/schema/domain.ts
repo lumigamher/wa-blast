@@ -387,6 +387,14 @@ export const aiGateway = sqliteTable("ai_gateway", {
   chatModel: text("chat_model").notNull().default("gpt-5-mini"),
   /** Modelo de respaldo si el primario se rate-limitea o falla (típico con los :free de OpenRouter). */
   fallbackModel: text("fallback_model"),
+  /**
+   * Proveedor del modelo de respaldo. null = el mismo del modelo principal
+   * (comportamiento anterior). Otro proveedor (p. ej. OpenAI con Claude de
+   * principal) cubre la caída completa del principal.
+   */
+  fallbackProvider: text("fallback_provider", {
+    enum: ["openai", "anthropic", "google", "openrouter", "custom"],
+  }),
   openaiKeyEnc: text("openai_key_enc"),
   anthropicKeyEnc: text("anthropic_key_enc"),
   googleKeyEnc: text("google_key_enc"),

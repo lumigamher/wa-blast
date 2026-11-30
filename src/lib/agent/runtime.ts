@@ -34,6 +34,11 @@ export async function runAgentLoop(input: {
   const byName = new Map(tools.map((t) => [t.name, t]));
   const steps: AgentStep[] = [];
   const usage = { promptTokens: 0, completionTokens: 0 };
+  // Texto que el modelo escribió junto a una llamada a herramienta. Claude suele
+  // escribir la respuesta y, en el mismo paso, guardar datos (recopilar_datos);
+  // después del resultado termina sin texto porque ya respondió. Sin esto esa
+  // respuesta se perdía y el turno contaba como "respondió vacío".
+  let textoPendiente: string | null = null;
 
   for (let i = 0; i < maxSteps; i++) {
     const res = await provider.chat({
@@ -47,10 +52,22 @@ export async function runAgentLoop(input: {
     usage.completionTokens += res.usage.completionTokens;
 
     if (res.toolCalls.length === 0) {
+      const final = res.text && res.text.trim() ? res.text : null;
+      if (final) return { reply: final, status: "ok", steps, usage };
+      // Sin texto propio: vale lo que escribió antes junto a la herramienta.
+      if (textoPendiente) return { reply: textoPendiente, status: "ok", steps, usage };
+      // Vacío de verdad: un modelo de respaldo puede salvar el turno.
+      if (provider.chatRespaldo) {
+        const r2 = await provider.chatRespaldo({ system, messages, tools: [], temperature, model });
+        usage.promptTokens += r2.usage.promptTokens;
+        usage.completionTokens += r2.usage.completionTokens;
+        if (r2.text && r2.text.trim()) return { reply: r2.text, status: "ok", steps, usage };
+      }
       // Texto vacío = sin respuesta (null): turn.ts decide si es un fallo.
-      return { reply: res.text && res.text.trim() ? res.text : null, status: "ok", steps, usage };
+      return { reply: null, status: "ok", steps, usage };
     }
 
+    if (res.text && res.text.trim()) textoPendiente = res.text;
     messages.push({ role: "assistant", content: res.text, toolCalls: res.toolCalls });
 
     for (const call of res.toolCalls) {

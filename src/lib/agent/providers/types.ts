@@ -20,12 +20,19 @@ export type LlmResponse = {
   usage: LlmUsage;
 };
 
+export type LlmChatInput = {
+  system: string;
+  messages: LlmMessage[];
+  tools: LlmToolSchema[];
+  temperature: number;
+  model: string;
+};
+
 export interface LlmProvider {
-  chat(input: {
-    system: string;
-    messages: LlmMessage[];
-    tools: LlmToolSchema[];
-    temperature: number;
-    model: string;
-  }): Promise<LlmResponse>;
+  chat(input: LlmChatInput): Promise<LlmResponse>;
+  /**
+   * Respaldo configurado (otro proveedor o modelo). Lo usa el ciclo del agente
+   * cuando el principal responde vacío; `model` del input se ignora.
+   */
+  chatRespaldo?(input: LlmChatInput): Promise<LlmResponse>;
 }

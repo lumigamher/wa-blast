@@ -29,5 +29,35 @@ export function withFallbackModel(provider: LlmProvider, fallbackModel: string |
         return provider.chat({ ...input, model: fallbackModel });
       }
     },
+    chatRespaldo: (input) => provider.chat({ ...input, model: fallbackModel }),
+  };
+}
+
+/**
+ * Respaldo en OTRO proveedor (p. ej. OpenAI cuando el principal es Claude). Aquí
+ * cualquier error del principal pasa al respaldo, también los 4xx: una llave
+ * vencida, un parámetro que el modelo dejó de aceptar o una cuenta sin saldo en
+ * el principal no afectan al otro proveedor. Si el respaldo también falla, se
+ * lanza el error del respaldo y turn.ts decide (reintento por la cola o persona).
+ */
+export function withFallbackProvider(
+  principal: LlmProvider,
+  respaldo: LlmProvider,
+  fallbackModel: string,
+  nombreRespaldo: string,
+): LlmProvider {
+  const usarRespaldo = (input: Parameters<LlmProvider["chat"]>[0]) =>
+    respaldo.chat({ ...input, model: fallbackModel });
+  return {
+    async chat(input) {
+      try {
+        return await principal.chat(input);
+      } catch (e) {
+        const status = (e as { status?: number })?.status;
+        console.warn(`[ai-gateway] principal falló (${status ?? "sin status"}); se usa ${nombreRespaldo}/${fallbackModel}`);
+        return usarRespaldo(input);
+      }
+    },
+    chatRespaldo: usarRespaldo,
   };
 }

@@ -63,3 +63,23 @@ export function errorModeloCruzado(
   }
   return null;
 }
+
+/**
+ * Valida principal y respaldo, cada uno contra su propio proveedor
+ * (fallbackProvider null = el mismo del principal).
+ */
+export function errorRespaldo(
+  provider: GatewayProvider,
+  modelo: string,
+  fallbackProvider: GatewayProvider | null,
+  fallbackModel: string | null,
+  opts: { soloClaramenteAjeno?: boolean } = {},
+): string | null {
+  const principal = errorModeloCruzado(provider, modelo, null, opts);
+  if (principal) return principal;
+  if (!fallbackModel?.trim()) return null;
+  const prov = fallbackProvider ?? provider;
+  const err = errorModeloCruzado(prov, fallbackModel, null, opts);
+  return err ? err.replace("El modelo", "El modelo de respaldo") : null;
+}
+

@@ -111,6 +111,10 @@ export async function runAgentTurn(
     // createdAt va en segundos: rowid desempata para un orden estable.
     .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`))
     .limit(HISTORY_LIMIT);
+  // Lo último del chat ya es nuestro (otro turno respondió la tanda completa, o
+  // respondió una persona): no hay nada que contestar. Además Anthropic rechaza
+  // con 400 un historial que termina en un mensaje del asistente.
+  if (rows.length > 0 && rows[0].direction === "out") return;
   const lastInboundMsg = rows.find((m) => m.direction === "in");
   const lastInboundWamid = lastInboundMsg?.wamid ?? undefined;
   // Ya le escribimos hace poco: la conversación sigue y no se vuelve a saludar.

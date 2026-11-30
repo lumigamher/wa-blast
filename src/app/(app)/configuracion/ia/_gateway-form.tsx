@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { GatewayProvider } from "@/lib/ai/gateway/config";
 import { formatContext, type ListedModel } from "@/lib/ai/gateway/list-models-shared";
-import { errorModeloCruzado, modeloDelProveedor } from "@/lib/ai/gateway/model-provider";
+import { errorRespaldo, modeloDelProveedor } from "@/lib/ai/gateway/model-provider";
 import { listModelsAction, saveGatewayAction, testGatewayAction } from "./actions";
 
 const PROVIDERS: { id: GatewayProvider; name: string; keyHint: string }[] = [
@@ -19,6 +19,15 @@ const PROVIDERS: { id: GatewayProvider; name: string; keyHint: string }[] = [
   { id: "openrouter", name: "OpenRouter", keyHint: "sk-or-v1-…" },
   { id: "custom", name: "Compatible OpenAI", keyHint: "key de Groq, Together, etc." },
 ];
+
+/** Ejemplo de modelo de respaldo por proveedor (solo de guía en el campo). */
+const RESPALDO_EJEMPLO: Record<GatewayProvider, string> = {
+  openai: "gpt-5.6-luna",
+  anthropic: "claude-haiku-5-5",
+  google: "gemini-3.5-flash",
+  openrouter: "nvidia/nemotron-3.5-lightning",
+  custom: "id del modelo",
+};
 
 const EMPTY_KEYS: Record<GatewayProvider, string> = {
   openai: "",
@@ -34,6 +43,8 @@ export function GatewayForm(props: {
   hasKey: Record<GatewayProvider, boolean>;
   customBaseUrl: string;
   fallbackModel: string;
+  /** "" = el mismo proveedor del modelo principal. */
+  fallbackProvider: GatewayProvider | "";
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -42,6 +53,8 @@ export function GatewayForm(props: {
   const [keys, setKeys] = useState<Record<GatewayProvider, string>>(EMPTY_KEYS);
   const [baseUrl, setBaseUrl] = useState(props.customBaseUrl);
   const [fallbackModel, setFallbackModel] = useState(props.fallbackModel);
+  const [fallbackProvider, setFallbackProvider] = useState<GatewayProvider | "">(props.fallbackProvider);
+  const provRespaldo = fallbackProvider || provider;
   const [onlyFree, setOnlyFree] = useState(false);
   const [models, setModels] = useState<ListedModel[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -79,9 +92,9 @@ export function GatewayForm(props: {
   }, [provider]);
 
   const cruzado = model.trim()
-    ? errorModeloCruzado(provider, model, fallbackModel)
+    ? errorRespaldo(provider, model, fallbackProvider || null, fallbackModel)
     : fallbackModel.trim()
-      ? errorModeloCruzado(provider, fallbackModel)?.replace("El modelo", "El modelo de respaldo") ?? null
+      ? errorRespaldo(provRespaldo, fallbackModel, null, null)?.replace("El modelo", "El modelo de respaldo") ?? null
       : null;
 
   const save = (opts?: { thenLoadModels?: boolean }) => {
@@ -89,7 +102,7 @@ export function GatewayForm(props: {
       // Guardar la llave de un proveedor nuevo antes de elegir modelo: solo va la llave.
       const soloLlave = opts?.thenLoadModels && (!model.trim() || !!cruzado);
       const r = await saveGatewayAction({
-        ...(soloLlave ? {} : { chatProvider: provider, chatModel: model, fallbackModel }),
+        ...(soloLlave ? {} : { chatProvider: provider, chatModel: model, fallbackModel, fallbackProvider }),
         openaiKey: keys.openai || undefined,
         anthropicKey: keys.anthropic || undefined,
         googleKey: keys.google || undefined,
@@ -156,7 +169,9 @@ export function GatewayForm(props: {
                     setProvider(p.id);
                     // Un modelo de otro proveedor no sirve: se limpia para elegir uno de la lista nueva.
                     if (!modeloDelProveedor(p.id, model)) setModel("");
-                    if (fallbackModel.trim() && !modeloDelProveedor(p.id, fallbackModel)) setFallbackModel("");
+                    // El respaldo del mismo proveedor cambia con él; uno de otro proveedor se queda.
+                    if (!fallbackProvider && fallbackModel.trim() && !modeloDelProveedor(p.id, fallbackModel)) setFallbackModel("");
+                    if (fallbackProvider === p.id) setFallbackProvider("");
                   }}
                   className={`flex items-center justify-between rounded-lg border p-3 text-left transition-colors ${
                     active ? "border-primary bg-primary/5" : "hover:bg-muted/50"
@@ -318,20 +333,56 @@ export function GatewayForm(props: {
             </Label>
             <Input id="modelId" value={model} onChange={(e) => setModel(e.target.value)} />
           </div>
-          <div className="space-y-1.5 border-t pt-3">
-            <Label htmlFor="fallbackModel" className="text-xs text-muted-foreground">
-              Modelo de respaldo (opcional)
-            </Label>
-            <Input
-              id="fallbackModel"
-              value={fallbackModel}
-              onChange={(e) => setFallbackModel(e.target.value)}
-              placeholder={isOpenRouter ? "nvidia/nemotron-3.5-lightning" : "gpt-5-mini"}
-            />
+          <div className="space-y-2 border-t pt-3">
+            <p className="text-xs font-medium">Respaldo (opcional)</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="fallbackProvider" className="text-xs text-muted-foreground">
+                  Proveedor de respaldo
+                </Label>
+                <select
+                  id="fallbackProvider"
+                  value={fallbackProvider}
+                  onChange={(e) => {
+                    const v = e.target.value as GatewayProvider | "";
+                    setFallbackProvider(v);
+                    const prov = v || provider;
+                    if (fallbackModel.trim() && !modeloDelProveedor(prov, fallbackModel)) setFallbackModel("");
+                  }}
+                  className="h-9 w-full rounded-md border bg-transparent px-2 text-sm"
+                >
+                  <option value="">El mismo ({PROVIDERS.find((p) => p.id === provider)?.name})</option>
+                  {PROVIDERS.filter((p) => p.id !== provider).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="fallbackModel" className="text-xs text-muted-foreground">
+                  Modelo de respaldo
+                </Label>
+                <Input
+                  id="fallbackModel"
+                  value={fallbackModel}
+                  onChange={(e) => setFallbackModel(e.target.value)}
+                  placeholder={RESPALDO_EJEMPLO[provRespaldo]}
+                />
+              </div>
+            </div>
             <p className="text-xs text-muted-foreground">
-              Si el modelo principal se queda sin cupo o falla, el agente reintenta una vez con este. Déjalo vacío para no
-              usar respaldo.
+              {fallbackProvider
+                ? "Si el modelo principal falla o responde vacío, el agente contesta con este, que usa la API key de ese proveedor."
+                : "Si el modelo principal se queda sin cupo, falla o responde vacío, el agente reintenta una vez con este."}{" "}
+              Déjalo vacío para no usar respaldo.
             </p>
+            {fallbackProvider && !props.hasKey[fallbackProvider] && (
+              <p role="alert" className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                No hay API key de {PROVIDERS.find((p) => p.id === fallbackProvider)?.name} guardada: el respaldo no
+                funcionará hasta que la agregues (elige ese proveedor arriba, pega la llave y vuelve a elegir el principal).
+              </p>
+            )}
           </div>
           {cruzado && (
             <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LlmProvider, LlmResponse } from "@/lib/agent/providers/types";
-import { withFallbackModel } from "./with-fallback";
+import { withFallbackModel, withFallbackProvider } from "./with-fallback";
 
 const OK: LlmResponse = {
   text: "listo",
@@ -93,3 +93,33 @@ describe("withFallbackModel", () => {
     expect(inner.calls).toEqual([INPUT.model]);
   });
 });
+
+describe("withFallbackProvider (respaldo en otro proveedor)", () => {
+  const input = { system: "s", messages: [], tools: [], temperature: 0, model: "claude-haiku-5-5" };
+  const ok = (text: string) => ({ text, toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } });
+
+  it("cualquier error del principal, también un 400, pasa al respaldo con su modelo", async () => {
+    const modelos: string[] = [];
+    const principal = { chat: async () => { throw Object.assign(new Error("bad"), { status: 400 }); } };
+    const respaldo = { chat: async (i: typeof input) => { modelos.push(i.model); return ok("desde openai"); } };
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const p = withFallbackProvider(principal, respaldo, "gpt-5.6-luna", "openai");
+    expect((await p.chat(input)).text).toBe("desde openai");
+    expect(modelos).toEqual(["gpt-5.6-luna"]);
+    spy.mockRestore();
+  });
+
+  it("si el principal responde, no toca el respaldo; chatRespaldo va directo al respaldo", async () => {
+    let llamadasRespaldo = 0;
+    const p = withFallbackProvider(
+      { chat: async () => ok("claude") },
+      { chat: async () => { llamadasRespaldo++; return ok("openai"); } },
+      "gpt-5.6-luna",
+      "openai",
+    );
+    expect((await p.chat(input)).text).toBe("claude");
+    expect(llamadasRespaldo).toBe(0);
+    expect((await p.chatRespaldo!(input)).text).toBe("openai");
+  });
+});
+

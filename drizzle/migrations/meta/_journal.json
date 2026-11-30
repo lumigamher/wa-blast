@@ -337,6 +337,13 @@
       "when": 1796000941022,
       "tag": "0047_happy_wasp",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1796004019991,
+      "tag": "0048_parched_shiver_man",
+      "breakpoints": true
     }
   ]
 }
