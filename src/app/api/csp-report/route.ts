@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cupoDeLog } from "@/lib/security/csp-report-limit";
 
 /**
  * Recibe los reportes de la CSP en modo reporte (CF-11) y los deja en el log del
@@ -12,6 +13,7 @@ function recortar(v: unknown, max = 200): string {
 }
 
 export async function POST(req: Request): Promise<Response> {
+  if (!cupoDeLog()) return new NextResponse(null, { status: 204 });
   const largo = Number(req.headers.get("content-length") ?? 0);
   if (largo > MAX_BYTES) return new NextResponse(null, { status: 413 });
   let texto = "";
@@ -25,7 +27,9 @@ export async function POST(req: Request): Promise<Response> {
     const cuerpo = JSON.parse(texto) as Record<string, unknown>;
     // report-uri manda { "csp-report": {...} }; Reporting API manda [{ body: {...} }].
     const lista = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
-    for (const item of lista.slice(0, 10)) {
+    for (const [i, item] of lista.slice(0, 10).entries()) {
+      // El primero ya tomó cupo al entrar; los demás del mismo lote también cuentan.
+      if (i > 0 && !cupoDeLog()) break;
       const r = ((item as Record<string, unknown>)["csp-report"] ?? (item as Record<string, unknown>).body ?? item) as Record<string, unknown>;
       console.warn(
         "[csp-report]",
