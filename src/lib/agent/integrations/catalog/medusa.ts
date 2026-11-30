@@ -45,12 +45,13 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
   let cachedRegionId: string | null = cfg.regionId?.trim() ? cfg.regionId.trim() : null;
 
   /** `rechazada`: Medusa respondió 4xx (p. ej. un campo que su versión no conoce). */
-  async function pedir(path: string): Promise<{ data: unknown; rechazada: boolean }> {
+  async function pedir(path: string) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${base}${path}`, { headers, signal: controller.signal });
       if (!res.ok) return { data: null, rechazada: res.status >= 400 && res.status < 500 };
+      // res.json() es `any`: la respuesta de Medusa no viene tipada.
       return { data: await res.json(), rechazada: false };
     } catch {
       return { data: null, rechazada: false };
@@ -60,8 +61,7 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
   }
 
   async function fetchJson(path: string) {
-    // biome-ignore lint/suspicious/noExplicitAny: respuesta JSON de Medusa sin tipar
-    return (await pedir(path)).data as any;
+    return (await pedir(path)).data;
   }
 
   /**
@@ -74,8 +74,7 @@ export function makeMedusaCatalog(cfg: MedusaCatalogConfig): CatalogProvider {
     // si se cayó la red o el servidor, reintentar solo suma espera al cliente.
     for (const fields of [FIELDS, FIELDS_BASE, FIELDS_LEGADO]) {
       const r = await pedir(`${path}?${new URLSearchParams({ ...params, fields })}`);
-      // biome-ignore lint/suspicious/noExplicitAny: respuesta JSON de Medusa sin tipar
-      if (r.data) return r.data as any;
+      if (r.data) return r.data;
       if (!r.rechazada) return null;
     }
     return null;
