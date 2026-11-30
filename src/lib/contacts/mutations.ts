@@ -4,6 +4,7 @@ import { normalizePhone } from "@/lib/contacts/phone";
 import type { DB } from "@/lib/db/client";
 import { contacts, contactTags, conversations, optoutRegistry, tags } from "@/lib/db/schema";
 import { recordOptout } from "@/lib/optout/registry";
+import { unirLista } from "@/lib/agent/customer/profile";
 
 const emailSchema = z.email();
 
@@ -23,6 +24,9 @@ export type ContactPatch = {
 	birthday?: string | null;
 	city?: string | null;
 	customFields?: Record<string, unknown>;
+	/** Reemplazan las listas de la ficha (las edita una persona). */
+	intereses?: string[];
+	preferencias?: string[];
 };
 
 function clean(v: string | null | undefined): string | null {
@@ -116,6 +120,16 @@ export async function updateContact(
 			unknown
 		>;
 		set.customFields = JSON.stringify({ ...current, ...patch.customFields });
+	}
+	if (patch.intereses !== undefined || patch.preferencias !== undefined) {
+		let data: Record<string, unknown> = {};
+		try {
+			const d = JSON.parse(row.dataJson || "{}");
+			if (d && typeof d === "object" && !Array.isArray(d)) data = d;
+		} catch {}
+		if (patch.intereses !== undefined) data.intereses = unirLista([], Array.isArray(patch.intereses) ? patch.intereses.map(String) : []);
+		if (patch.preferencias !== undefined) data.preferencias = unirLista([], Array.isArray(patch.preferencias) ? patch.preferencias.map(String) : []);
+		set.dataJson = JSON.stringify(data);
 	}
 	await db
 		.update(contacts)

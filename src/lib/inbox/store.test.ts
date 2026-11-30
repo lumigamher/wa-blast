@@ -234,6 +234,32 @@ describe("inbox store: reapertura, preview, teléfono y status", () => {
     expect(b.status).toBe("open");
   });
 
+  it("al reabrir un chat resuelto marca el inicio de una atención nueva; si ya estaba abierto no la mueve", async () => {
+    const { db } = makeTestDb();
+    await db.insert(organization).values({ id: "o9", name: "O", slug: "o9", createdAt: new Date() });
+    const t1 = new Date(Math.floor(Date.now() / 1000) * 1000 - 86_400_000);
+    const t2 = new Date(t1.getTime() + 60_000);
+    const t3 = new Date(t1.getTime() + 86_400_000);
+    const msg = (wamid: string, ts: Date) => ({
+      orgId: "o9",
+      identity: { phone: "+573009998877" },
+      ts,
+      wamid,
+      parsed: { type: "text" as const, body: "hola", mediaId: null, payloadJson: null, replyToWamid: null },
+    });
+    const r1 = await recordInboundMessage(db, msg("a1", t1));
+    await recordInboundMessage(db, msg("a2", t2));
+    let [c] = await db.select().from(conversations).where(eq(conversations.id, r1.conversationId));
+    expect(c.attentionStartedAt).toBeNull();
+    await db.update(conversations).set({ status: "resolved" }).where(eq(conversations.id, r1.conversationId));
+    await recordInboundMessage(db, msg("a3", t3));
+    [c] = await db.select().from(conversations).where(eq(conversations.id, r1.conversationId));
+    expect(c.attentionStartedAt?.getTime()).toBe(t3.getTime());
+    await recordInboundMessage(db, msg("a4", new Date(t3.getTime() + 5000)));
+    [c] = await db.select().from(conversations).where(eq(conversations.id, r1.conversationId));
+    expect(c.attentionStartedAt?.getTime()).toBe(t3.getTime());
+  });
+
   it("previewType trae el tipo del último mensaje y la búsqueda normaliza dígitos", async () => {
     const { db } = makeTestDb();
     await db.insert(organization).values({ id: "o8", name: "O", slug: "o8", createdAt: new Date() });

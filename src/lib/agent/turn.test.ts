@@ -424,4 +424,38 @@ describe("runAgentTurn", () => {
     await runAgentTurn(db, "o1", "c1", { provider, sender: vi.fn(async () => ({ wamid: "o" })), to: "+57300" });
     expect(visto.map((m) => m.content).slice(-3)).toEqual(["uno", "dos", "tres"]);
   });
+
+  it("atención nueva tras resolver: el historial viejo no entra y vuelve a saludar", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const ayer = Date.now() - 86_400_000;
+    await db.update(messages).set({ createdAt: new Date(ayer), body: "quiero el teclado ajazz" }).where(eq(messages.id, "m1"));
+    await db.insert(messages).values({ id: "v2", conversationId: "c1", orgId: "o1", direction: "out", wamid: "ov", type: "text", body: "El Ajazz sale en $180.000", createdAt: new Date(ayer + 1000) });
+    const ahora = new Date(Math.floor(Date.now() / 1000) * 1000);
+    await db.insert(messages).values({ id: "v3", conversationId: "c1", orgId: "o1", direction: "in", wamid: "w-new", type: "text", body: "Hola buenas", createdAt: ahora });
+    await db.update(conversations).set({ attentionStartedAt: ahora }).where(eq(conversations.id, "c1"));
+    let visto: { content?: unknown }[] = [];
+    let system = "";
+    const base = makeFakeProvider([{ text: "Hola, ¿en qué te ayudo?", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { visto = input.messages; system = input.system; return base.chat(input); } };
+    await runAgentTurn(db, "o1", "c1", { provider, sender: vi.fn(async () => ({ wamid: "o" })), to: "+57300" });
+    expect(visto.map((m) => m.content)).toEqual(["Hola buenas"]);
+    expect(system).not.toContain("## Conversación en curso");
+    expect(system).toContain("Hoy es ");
+  });
+
+  it("chat sin resolver que el cliente retoma al otro día: el modelo recibe la nota de pausa", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    const ayer = Date.now() - 20 * 3_600_000;
+    await db.update(messages).set({ createdAt: new Date(ayer) }).where(eq(messages.id, "m1"));
+    await db.insert(messages).values({ id: "p2", conversationId: "c1", orgId: "o1", direction: "out", wamid: "op", type: "text", body: "Te paso las fotos", createdAt: new Date(ayer + 1000) });
+    await db.insert(messages).values({ id: "p3", conversationId: "c1", orgId: "o1", direction: "in", wamid: "w-p3", type: "text", body: "Hola", createdAt: new Date() });
+    let system = "";
+    const base = makeFakeProvider([{ text: "Hola, ¿en qué te ayudo?", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }]);
+    const provider = { async chat(input: Parameters<typeof base.chat>[0]) { system = input.system; return base.chat(input); } };
+    await runAgentTurn(db, "o1", "c1", { provider, sender: vi.fn(async () => ({ wamid: "o" })), to: "+57300" });
+    expect(system).toContain("## El cliente vuelve a escribir después de una pausa");
+    expect(system).not.toContain("## Conversación en curso");
+  });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
 import { contacts, conversations, orders, organization } from "@/lib/db/schema";
-import { saveContactFacts, buildCustomerProfile } from "./profile";
+import { saveContactFacts, buildCustomerProfile, leerListasFicha, unirLista } from "./profile";
 
 async function seed(db: ReturnType<typeof makeTestDb>["db"]) {
   await db
@@ -158,6 +158,42 @@ describe("buildCustomerProfile", () => {
     const ficha = await buildCustomerProfile(db, "o1", "cv1");
     expect(ficha).toContain("Cra 27 # 45-10 Apto 301, Bucaramanga");
     expect(ficha).not.toContain("abc");
+  });
+});
+
+describe("intereses y preferencias de la ficha", () => {
+  it("se acumulan entre llamadas, sin duplicados y sin pisar otros datos", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.update(contacts).set({ dataJson: JSON.stringify({ origen: "feria" }) }).where(eq(contacts.id, "c1"));
+    await saveContactFacts(db, "o1", "c1", { nombre: "Laura", intereses: ["teclados mecánicos"] });
+    await saveContactFacts(db, "o1", "c1", { intereses: "Teclados mecánicos, compresores", preferencias: ["paga por transferencia"] });
+    const [c] = await db.select().from(contacts).where(eq(contacts.id, "c1"));
+    expect(c.name).toBe("Laura");
+    expect(leerListasFicha(c.dataJson)).toEqual({
+      intereses: ["Teclados mecánicos", "compresores"],
+      preferencias: ["paga por transferencia"],
+    });
+    expect(JSON.parse(c.dataJson ?? "{}").origen).toBe("feria");
+  });
+
+  it("tope de 12 por lista: salen los más viejos", () => {
+    const muchos = Array.from({ length: 15 }, (_, i) => `cosa ${i}`);
+    const r = unirLista([], muchos);
+    expect(r).toHaveLength(12);
+    expect(r[0]).toBe("cosa 3");
+  });
+
+  it("la ficha que ve el agente las muestra en su propia línea", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.insert(conversations).values({ id: "cv1", orgId: "o1", phone: "57300", contactId: "c1", lastMessageAt: new Date(), createdAt: new Date() });
+    await saveContactFacts(db, "o1", "c1", { nombre: "Laura", intereses: ["compresores"], preferencias: ["envío a domicilio"] });
+    const ficha = await buildCustomerProfile(db, "o1", "cv1");
+    expect(ficha).toContain("Cliente: nombre: Laura");
+    expect(ficha).toContain("Intereses: compresores");
+    expect(ficha).toContain("Preferencias: envío a domicilio");
+    expect(ficha).not.toContain("intereses:");
   });
 });
 

@@ -1,0 +1,1 @@
+ALTER TABLE `conversations` ADD `attention_started_at` integer;

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeftIcon, MessageCircleIcon, PhoneIcon } from "lucide-react";
 import { getContactAction, listTagsAction } from "../actions";
+import { leerListasFicha } from "@/lib/agent/customer/profile";
 import { FichaContacto } from "./_ficha";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +23,7 @@ export default async function FichaPage({ params }: { params: Promise<{ id: stri
         Volver a contactos
       </Link>
 
-      <FichaContacto contact={contact} allTags={allTags} />
+      <FichaContacto contact={{ ...contact, ...leerListasFicha(contact.dataJson) }} allTags={allTags} />
 
       <section className="rounded-lg border p-4 space-y-3">
         <h2 className="text-sm font-semibold">Conversación</h2>

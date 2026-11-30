@@ -106,9 +106,16 @@ export async function recordInboundMessage(
           lastMessageAt: input.ts,
           lastIncomingAt: input.ts,
           unreadCount: sql`${conversations.unreadCount} + 1`,
-          // Un chat resuelto vuelve a Abiertas cuando el cliente escribe; una
-          // reacción suelta no cuenta como conversación nueva.
-          ...(input.parsed.type === "reaction" ? {} : { status: "open" as const }),
+          // Un chat resuelto vuelve a Abiertas cuando el cliente escribe y ahí
+          // empieza una atención nueva (el agente no arrastra la anterior); una
+          // reacción suelta no cuenta como conversación nueva. En el UPDATE,
+          // `status` todavía es el valor viejo de la fila.
+          ...(input.parsed.type === "reaction"
+            ? {}
+            : {
+                status: "open" as const,
+                attentionStartedAt: sql`CASE WHEN ${conversations.status} = 'resolved' THEN ${Math.floor(input.ts.getTime() / 1000)} ELSE ${conversations.attentionStartedAt} END`,
+              }),
         })
         .where(eq(conversations.id, conv.id))
         .run();

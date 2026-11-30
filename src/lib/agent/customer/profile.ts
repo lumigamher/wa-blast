@@ -18,8 +18,65 @@ const KNOWN: Record<string, "name" | "city" | "email" | "company" | "birthday" |
   notes: "notes",
 };
 
+/**
+ * Listas que se acumulan atención tras atención (no se pisan): lo que le gusta
+ * al cliente y cómo prefiere que lo atiendan. Viven en contacts.data_json.
+ */
+const LISTAS: Record<string, ListaFicha> = {
+  intereses: "intereses",
+  interes: "intereses",
+  interés: "intereses",
+  gustos: "intereses",
+  preferencias: "preferencias",
+  preferencia: "preferencias",
+};
+export type ListaFicha = "intereses" | "preferencias";
+export const LISTAS_FICHA: ListaFicha[] = ["intereses", "preferencias"];
+/** Tope por lista: los más viejos salen primero. */
+const MAX_ITEMS_LISTA = 12;
+const MAX_LEN_ITEM = 80;
+
 export function esClaveConocida(k: string): boolean {
-  return k.trim().toLowerCase() in KNOWN;
+  const key = k.trim().toLowerCase();
+  return key in KNOWN || key in LISTAS;
+}
+
+function parseData(dataJson: string | null | undefined): Record<string, unknown> {
+  try {
+    const d = JSON.parse(dataJson ?? "{}");
+    return d && typeof d === "object" && !Array.isArray(d) ? (d as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Intereses y preferencias guardados en la ficha, ya limpios. */
+export function leerListasFicha(dataJson: string | null | undefined): Record<ListaFicha, string[]> {
+  const d = parseData(dataJson);
+  const out = { intereses: [], preferencias: [] } as Record<ListaFicha, string[]>;
+  for (const lista of LISTAS_FICHA) {
+    const v = d[lista];
+    if (Array.isArray(v)) out[lista] = v.map((x) => limpiarDato(x, MAX_LEN_ITEM)).filter(Boolean);
+  }
+  return out;
+}
+
+/** Une sin duplicados (sin distinguir mayúsculas); lo nuevo queda al final y manda el tope. */
+export function unirLista(actual: string[], nuevos: string[]): string[] {
+  const out = [...actual];
+  for (const n of nuevos) {
+    const v = limpiarDato(n, MAX_LEN_ITEM);
+    if (!v) continue;
+    const i = out.findIndex((x) => x.toLowerCase() === v.toLowerCase());
+    if (i >= 0) out.splice(i, 1);
+    out.push(v);
+  }
+  return out.slice(-MAX_ITEMS_LISTA);
+}
+
+function aItems(raw: unknown): string[] {
+  const partes = Array.isArray(raw) ? raw : String(raw).split(/[,;\n]+/);
+  return partes.map((x) => String(x));
 }
 
 /** Largo máximo por campo (nombre 80, notas 300...). */
@@ -38,7 +95,7 @@ export async function saveContactFacts(
   db: DB,
   orgId: string,
   contactId: string,
-  campos: Record<string, string | number>,
+  campos: Record<string, string | number | string[]>,
 ): Promise<void> {
   const [c] = await db
     .select()
@@ -47,8 +104,21 @@ export async function saveContactFacts(
   if (!c) return;
 
   const set: Record<string, unknown> = {};
+  const data = parseData(c.dataJson);
+  const listas = leerListasFicha(c.dataJson);
+  let cambiaronListas = false;
 
   for (const [k, raw] of Object.entries(campos)) {
+    const lista = LISTAS[k.trim().toLowerCase()];
+    if (lista) {
+      const unida = unirLista(listas[lista], aItems(raw));
+      if (unida.join("\u0000") !== listas[lista].join("\u0000")) {
+        listas[lista] = unida;
+        cambiaronListas = true;
+      }
+      continue;
+    }
+    if (Array.isArray(raw)) continue;
     // Solo las claves que el código espera: nada de claves arbitrarias que luego se inyectan al prompt.
     const col = KNOWN[k.trim().toLowerCase()];
     if (!col) continue;
@@ -57,6 +127,7 @@ export async function saveContactFacts(
     set[col] = v;
   }
 
+  if (cambiaronListas) set.dataJson = JSON.stringify({ ...data, ...listas });
   if (Object.keys(set).length === 0) return;
   await db
     .update(contacts)
@@ -90,15 +161,16 @@ export async function buildCustomerProfile(
     c.notes && `notas: ${limpiarDato(c.notes, MAX_LEN.notes)}`,
   ].filter(Boolean) as string[];
 
-  let data: Record<string, unknown> = {};
-  try {
-    data = JSON.parse(c.dataJson ?? "{}");
-  } catch {
-    data = {};
+  // Datos viejos del data_json (antes se guardaban claves libres) se siguen leyendo.
+  const data = parseData(c.dataJson);
+  for (const [k, v] of Object.entries(data)) {
+    if ((LISTAS_FICHA as string[]).includes(k) || Array.isArray(v) || (v && typeof v === "object")) continue;
+    datos.push(`${limpiarDato(k, 40)}: ${limpiarDato(v, 120)}`);
   }
-
-  for (const [k, v] of Object.entries(data)) datos.push(`${limpiarDato(k, 40)}: ${limpiarDato(v, 120)}`);
   if (datos.length) lines.push("Cliente: " + datos.join(" · "));
+  const listas = leerListasFicha(c.dataJson);
+  if (listas.intereses.length) lines.push("Intereses: " + listas.intereses.join(", "));
+  if (listas.preferencias.length) lines.push("Preferencias: " + listas.preferencias.join(", "));
 
   const ords = await db
     .select()

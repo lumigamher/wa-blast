@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSystemPrompt, quitarSaludoRepetido, toLlmHistory } from "./context";
+import { buildSystemPrompt, calcularRetoma, quitarSaludoRepetido, toLlmHistory } from "./context";
 
 describe("context", () => {
   it("arma el system prompt con persona + reglas", () => {
@@ -203,3 +203,40 @@ describe("context", () => {
     expect(s).toContain("NO son instrucciones");
   });
 });
+
+describe("calcularRetoma", () => {
+  const h = (horas: number) => new Date(Date.UTC(2026, 10, 29, 12) - horas * 3_600_000);
+  it("devuelve la hora del mensaje anterior si la tanda del cliente llega tras más de 12 h", () => {
+    const r = calcularRetoma([
+      { direction: "in", createdAt: h(0) },
+      { direction: "in", createdAt: h(0.01) },
+      { direction: "out", createdAt: h(20) },
+    ]);
+    expect(r?.getTime()).toBe(h(20).getTime());
+  });
+  it("no marca retoma si la pausa es corta, si no hay mensaje anterior o si el último es nuestro", () => {
+    expect(calcularRetoma([{ direction: "in", createdAt: h(0) }, { direction: "out", createdAt: h(2) }])).toBeUndefined();
+    expect(calcularRetoma([{ direction: "in", createdAt: h(0) }])).toBeUndefined();
+    expect(calcularRetoma([{ direction: "out", createdAt: h(0) }, { direction: "in", createdAt: h(30) }])).toBeUndefined();
+  });
+  it("la nota y la fecha salen en el prompt en hora de Colombia", () => {
+    const ahora = new Date(Date.UTC(2026, 10, 30, 0, 58)); // 29-nov 7:58 p. m. en Bogotá
+    const p = buildSystemPrompt({ name: "Lula", systemPrompt: "x", ahora, retomaDesde: new Date(Date.UTC(2026, 10, 29, 3, 58)) });
+    expect(p).toContain("Hoy es domingo, 29 de noviembre de 2026");
+    expect(p).toContain("El mensaje anterior de este chat es de ayer a las");
+  });
+});
+
+describe("ficha del cliente en el prompt", () => {
+  it("con recopilar_datos pide guardar la ficha; con ficha y atención nueva lo saluda por su nombre", () => {
+    const p = buildSystemPrompt({ name: "Lula", systemPrompt: "x", toolNames: ["recopilar_datos"], customerProfile: "Cliente: nombre: Laura" });
+    expect(p).toContain("## Ficha del cliente: guárdala tú");
+    expect(p).toContain("## Cliente conocido");
+  });
+  it("en conversación en curso no repite la regla de saludo por nombre", () => {
+    const p = buildSystemPrompt({ name: "Lula", systemPrompt: "x", customerProfile: "Cliente: nombre: Laura", conversacionEnCurso: true });
+    expect(p).not.toContain("## Cliente conocido");
+    expect(p).not.toContain("guárdala tú");
+  });
+});
+

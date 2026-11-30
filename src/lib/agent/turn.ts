@@ -5,7 +5,7 @@ import { agentRuns, messages, conversations } from "@/lib/db/schema";
 import { recordOutboundMessage } from "@/lib/inbox/store";
 import { addNote } from "@/lib/inbox/notes";
 import { getAgentConfig } from "./config";
-import { VENTANA_CONVERSACION_MS, buildSystemPrompt, quitarSaludoRepetido, toLlmHistory } from "./context";
+import { VENTANA_CONVERSACION_MS, buildSystemPrompt, calcularRetoma, quitarSaludoRepetido, toLlmHistory } from "./context";
 import { estimateCostCop, estimateEmbeddingCostCop } from "./cost";
 import { isOverCostCap } from "./guardrails";
 import { isPaused, pauseAgent } from "./pause";
@@ -86,16 +86,28 @@ export async function runAgentTurn(
 
   // Verify conversation belongs to org (defense-in-depth)
   const [conv] = await db
-    .select({ orgId: conversations.orgId })
+    .select({ orgId: conversations.orgId, attentionStartedAt: conversations.attentionStartedAt })
     .from(conversations)
     .where(eq(conversations.id, conversationId));
   if (!conv || conv.orgId !== orgId) return;
 
+  // Solo la atención actual: lo de antes de que se resolviera el chat no entra
+  // al historial (el cliente vuelve por otra cosa y el agente arranca de cero).
+  const deEstaAtencion = conv.attentionStartedAt
+    ? and(eq(messages.conversationId, conversationId), gte(messages.createdAt, conv.attentionStartedAt))
+    : eq(messages.conversationId, conversationId);
+
   // Load messages and compute last inbound wamid for reply quote
   const rows = await db
-    .select({ direction: messages.direction, body: messages.body, wamid: messages.wamid, type: messages.type })
+    .select({
+      direction: messages.direction,
+      body: messages.body,
+      wamid: messages.wamid,
+      type: messages.type,
+      createdAt: messages.createdAt,
+    })
     .from(messages)
-    .where(eq(messages.conversationId, conversationId))
+    .where(deEstaAtencion)
     // createdAt va en segundos: rowid desempata para un orden estable.
     .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`))
     .limit(HISTORY_LIMIT);
@@ -107,11 +119,14 @@ export async function runAgentTurn(
   const [ultimoSaliente] = await db
     .select({ createdAt: messages.createdAt })
     .from(messages)
-    .where(and(eq(messages.conversationId, conversationId), eq(messages.direction, "out")))
+    .where(and(deEstaAtencion, eq(messages.direction, "out")))
     .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`))
     .limit(1);
   const conversacionEnCurso =
     !!ultimoSaliente && Date.now() - ultimoSaliente.createdAt.getTime() < VENTANA_CONVERSACION_MS;
+  // Chat sin resolver que el cliente retoma tras un buen rato (otro día): el
+  // modelo debe saberlo para no dar por pendiente lo de antes.
+  const retomaDesde = calcularRetoma(rows);
 
   // Resolve chat provider: from deps (test injection) or from gateway (org BYO key)
   let chatProvider: LlmProvider;
@@ -220,6 +235,8 @@ export async function runAgentTurn(
         knowledge,
         toolNames: tools.map((t) => t.name),
         conversacionEnCurso,
+        ahora: new Date(),
+        retomaDesde,
       }),
       history,
       tools,

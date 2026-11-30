@@ -468,6 +468,12 @@ export const conversations = sqliteTable(
       .notNull()
       .default(false),
     agentTypingUntil: integer("agent_typing_until", { mode: "timestamp" }),
+    /**
+     * Inicio de la atención actual: el cliente escribió con el chat resuelto.
+     * El agente solo lee el historial desde aquí, así una atención nueva arranca
+     * de cero aunque el chat (uno por teléfono) sea el mismo. null = desde el inicio.
+     */
+    attentionStartedAt: integer("attention_started_at", { mode: "timestamp" }),
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
   },
   (t) => ({

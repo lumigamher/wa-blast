@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import {
   XIcon,
@@ -90,18 +91,85 @@ function NotesList({ notes, conversationId }: { notes: Note[]; conversationId: s
   );
 }
 
+export type FichaResumen = {
+  ciudad: string | null;
+  email: string | null;
+  intereses: string[];
+  preferencias: string[];
+};
+
+function Chips({ items }: { items: string[] }) {
+  return (
+    <ul className="flex flex-wrap gap-1">
+      {items.map((x) => (
+        <li key={x} className="rounded-full border bg-background px-2 py-0.5 text-[11px]">
+          {x}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FichaCliente({ ficha, contactId }: { ficha: FichaResumen; contactId: string }) {
+  const vacia = !ficha.ciudad && !ficha.email && !ficha.intereses.length && !ficha.preferencias.length;
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="text-sm font-semibold">Ficha del cliente</div>
+        <Link href={`/contactos/${contactId}`} className="text-xs text-primary hover:underline">
+          Editar
+        </Link>
+      </div>
+      {vacia ? (
+        <p className="text-xs text-muted-foreground">
+          Aún no hay datos. La IA la va llenando con lo que el cliente cuenta.
+        </p>
+      ) : (
+        <dl className="space-y-2 text-xs">
+          {ficha.ciudad && (
+            <div>
+              <dt className="text-muted-foreground">Ciudad</dt>
+              <dd>{ficha.ciudad}</dd>
+            </div>
+          )}
+          {ficha.email && (
+            <div>
+              <dt className="text-muted-foreground">Correo</dt>
+              <dd className="break-all">{ficha.email}</dd>
+            </div>
+          )}
+          {ficha.intereses.length > 0 && (
+            <div className="space-y-1">
+              <dt className="text-muted-foreground">Intereses</dt>
+              <dd><Chips items={ficha.intereses} /></dd>
+            </div>
+          )}
+          {ficha.preferencias.length > 0 && (
+            <div className="space-y-1">
+              <dt className="text-muted-foreground">Preferencias</dt>
+              <dd><Chips items={ficha.preferencias} /></dd>
+            </div>
+          )}
+        </dl>
+      )}
+    </div>
+  );
+}
+
 export function ContactInfoToggle({
   conversationId,
   contact,
   contactId,
   phone,
   notes,
+  ficha,
 }: {
   conversationId: string;
   contact: { name?: string | null } | null;
   contactId?: string | null;
   phone: string | null;
   notes: Note[];
+  ficha?: FichaResumen | null;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -153,6 +221,8 @@ export function ContactInfoToggle({
                 <CallButton contactId={contactId} name={contact?.name ?? null} phone={phone} className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50" />
               )}
             </div>
+
+            {ficha && contactId && <FichaCliente ficha={ficha} contactId={contactId} />}
 
             {/* Internal Notes Section */}
             <div className="space-y-2">

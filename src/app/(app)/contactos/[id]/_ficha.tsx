@@ -26,7 +26,14 @@ type Contact = {
   birthday: string | null;
   city: string | null;
   tagList: Tag[];
+  intereses: string[];
+  preferencias: string[];
 };
+
+/** "a, b; c" → ["a", "b", "c"] */
+function aLista(texto: string): string[] {
+  return texto.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+}
 
 export function FichaContacto({ contact, allTags }: { contact: Contact; allTags: Tag[] }) {
   const router = useRouter();
@@ -38,12 +45,18 @@ export function FichaContacto({ contact, allTags }: { contact: Contact; allTags:
     city: contact.city ?? "",
     birthday: contact.birthday ?? "",
     notes: contact.notes ?? "",
+    intereses: contact.intereses.join(", "),
+    preferencias: contact.preferencias.join(", "),
   });
   const [selectedTags, setSelectedTags] = useState<string[]>(contact.tagList.map((t) => t.id));
 
   async function save() {
     setSaving(true);
-    const res = await updateContactAction(contact.id, form);
+    const res = await updateContactAction(contact.id, {
+      ...form,
+      intereses: aLista(form.intereses),
+      preferencias: aLista(form.preferencias),
+    });
     if (res.ok) await setContactTagsAction(contact.id, selectedTags);
     setSaving(false);
     if (res.ok) {
@@ -94,6 +107,24 @@ export function FichaContacto({ contact, allTags }: { contact: Contact; allTags:
         <Field label="Empresa" value={form.company} onChange={(v) => setForm({ ...form, company: v })} />
         <Field label="Ciudad" value={form.city} onChange={(v) => setForm({ ...form, city: v })} />
         <Field label="Cumpleaños" type="date" value={form.birthday} onChange={(v) => setForm({ ...form, birthday: v })} />
+      </div>
+
+      <div className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          La IA va llenando estos dos campos con lo que el cliente cuenta en el chat. Sepáralos con comas.
+        </p>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field
+            label="Intereses"
+            value={form.intereses}
+            onChange={(v) => setForm({ ...form, intereses: v })}
+          />
+          <Field
+            label="Preferencias"
+            value={form.preferencias}
+            onChange={(v) => setForm({ ...form, preferencias: v })}
+          />
+        </div>
       </div>
 
       <div className="space-y-1.5">

@@ -23,6 +23,7 @@ import { Poller } from "../../_components/poller";
 import { CallButton } from "@/app/(app)/_components/call-button";
 import { ContactAvatar } from "@/app/(app)/inbox/_components/contact-avatar";
 import { ContactInfoToggle } from "./_components/contact-panel";
+import { leerListasFicha } from "@/lib/agent/customer/profile";
 import { ConversationSearch } from "./_components/conversation-search";
 import { MarkReadOnOpen } from "./_components/mark-read-on-open";
 import { ResolveButton } from "./_components/resolve-button";
@@ -192,6 +193,15 @@ export default async function InboxThreadPage({
               contactId={thread.contact?.id ?? null}
               phone={thread.conversation.phone}
               notes={contactPanelNotes}
+              ficha={
+                thread.contact
+                  ? {
+                      ciudad: thread.contact.city ?? null,
+                      email: thread.contact.email ?? null,
+                      ...leerListasFicha(thread.contact.dataJson),
+                    }
+                  : null
+              }
             />
           </div>
           <div className="md:hidden flex items-center gap-2 ml-auto flex-shrink-0">
