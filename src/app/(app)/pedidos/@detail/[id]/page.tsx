@@ -50,6 +50,7 @@ export default async function PedidoPage({ params }: { params: Promise<{ id: str
       medusaOrderUrl={deTienda ? enlaceMedusa(order.medusaOrderUrl) : null}
       medusaDisplayId={order.medusaDisplayId}
       comprobanteMediaId={order.comprobanteMediaId}
+      pagoPorVerificar={!!order.pagoReportadoAt && order.status !== "pagado" && order.status !== "cancelado"}
       contactName={order.contactName}
       phone={order.phone}
       city={order.city}

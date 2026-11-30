@@ -30,7 +30,12 @@ export const organizationSettings = sqliteTable("organization_settings", {
   rateLimitMps: integer("rate_limit_mps").notNull().default(20),
   defaultCountry: text("default_country").notNull().default("CO"),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
-});
+}, (t) => [
+  // Un número de WhatsApp pertenece a una sola org: el webhook resuelve la org por él.
+  uniqueIndex("organization_settings_meta_phone_id_unique")
+    .on(t.metaPhoneId)
+    .where(sql`${t.metaPhoneId} is not null`),
+]);
 
 export const contacts = sqliteTable(
   "contacts",
@@ -687,6 +692,11 @@ export const orders = sqliteTable(
       .default("pendiente"),
     paymentMethod: text("payment_method"),
     comprobanteMediaId: text("comprobante_media_id"),
+    /**
+     * El cliente dijo que pagó (registrar_pago): queda por verificar hasta que
+     * una persona revise el comprobante y lo marque pagado.
+     */
+    pagoReportadoAt: integer("pago_reportado_at", { mode: "timestamp" }),
     shippingAddressJson: text("shipping_address_json"),
     shippingQuoteJson: text("shipping_quote_json"),
     dispatchedAt: integer("dispatched_at", { mode: "timestamp" }),

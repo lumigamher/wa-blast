@@ -21,6 +21,8 @@ export type OrderListItem = {
   paymentMethod: string | null;
   /** Pedido de Medusa: en los cobros de la tienda, solo existe cuando el pago llegó. */
   medusaOrderId: string | null;
+  /** El cliente reportó el pago y nadie lo ha verificado todavía. */
+  pagoPorVerificar: boolean;
   items: { nombre: string; cantidad: number }[];
 };
 
@@ -234,6 +236,7 @@ export async function listOrders(
       itemsJson: orders.itemsJson,
       paymentMethod: orders.paymentMethod,
       medusaOrderId: orders.medusaOrderId,
+      pagoReportadoAt: orders.pagoReportadoAt,
       phone: conversations.phone,
       contactName: contacts.name,
     })
@@ -257,6 +260,7 @@ export async function listOrders(
     shippingQuoteCop: parseQuotePrice(r.shippingQuoteJson),
     paymentMethod: r.paymentMethod,
     medusaOrderId: r.medusaOrderId,
+    pagoPorVerificar: !!r.pagoReportadoAt && r.status !== "pagado" && r.status !== "cancelado",
     items: parseItemsSummary(r.itemsJson),
   }));
 }

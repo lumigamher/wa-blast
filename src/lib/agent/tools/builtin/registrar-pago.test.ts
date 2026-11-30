@@ -5,7 +5,7 @@ import { conversations, messages, orders, organization } from "@/lib/db/schema";
 import { registrarPago as registrarPagoTool } from "./registrar-pago";
 
 describe("registrar_pago", () => {
-  it("marks pending order as pagado when found by conversationId", async () => {
+  it("deja por verificar el pedido pendiente de la conversación", async () => {
     const { db } = makeTestDb();
     await db.insert(organization).values({ id: "o1", name: "o1", slug: "o1", createdAt: new Date() });
     await db.insert(conversations).values({ id: "c1", orgId: "o1", phone: "+57300", lastMessageAt: new Date(), unreadCount: 0, createdAt: new Date() });
@@ -31,9 +31,9 @@ describe("registrar_pago", () => {
       expect(data.orderId).toBe("ord1");
     }
 
-    // Verify order is now pagado
+    // Queda confirmado y por verificar, no pagado (AG-8)
     const [updated] = await db.select().from(orders).where(eq(orders.id, "ord1"));
-    expect(updated.status).toBe("pagado");
+    expect(updated.status).toBe("confirmado");
     expect(updated.paymentMethod).toBe("Nequi");
   });
 
@@ -63,7 +63,7 @@ describe("registrar_pago", () => {
     }
 
     const [updated] = await db.select().from(orders).where(eq(orders.id, "ord2"));
-    expect(updated.status).toBe("pagado");
+    expect(updated.status).toBe("confirmado");
     expect(updated.paymentMethod).toBe("Daviplata");
   });
 
@@ -100,7 +100,7 @@ describe("registrar_pago", () => {
     expect(r.ok).toBe(true);
 
     const [updated] = await db.select().from(orders).where(eq(orders.id, "ord3"));
-    expect(updated.status).toBe("pagado");
+    expect(updated.status).toBe("confirmado");
     expect(updated.paymentMethod).toBe("Transferencia");
     expect(updated.comprobanteMediaId).toBe("media_abc123");
   });

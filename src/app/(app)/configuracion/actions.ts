@@ -6,7 +6,7 @@ import { db } from "@/lib/db/client";
 import { requireOrgAdmin } from "@/lib/auth/session";
 import { userSafeMessage } from "@/lib/auth/safe-error";
 import { parseMetaCredsForm } from "@/lib/org/meta-creds-form";
-import { getOrgSettings, saveForwardUrl, saveMetaCreds, saveOptoutKeywords, stampMetaVerified } from "@/lib/org/settings";
+import { MetaPhoneIdEnUso, getOrgSettings, saveForwardUrl, saveMetaCreds, saveOptoutKeywords, stampMetaVerified } from "@/lib/org/settings";
 import { credsFromSettings, getPhoneHealth } from "@/lib/meta/graph";
 import { validateForwardUrl } from "@/lib/security/validate-forward-url";
 import { getCatalogConfig } from "@/lib/agent/integrations/catalog/config";
@@ -30,6 +30,7 @@ export async function saveMetaCredsAction(formData: FormData): Promise<{ ok: boo
     revalidatePath("/conectar");
     return { ok: true, message: "Credenciales de Meta guardadas." };
   } catch (e) {
+    if (e instanceof MetaPhoneIdEnUso) return { ok: false, message: e.message };
     return { ok: false, message: userSafeMessage(e, "No se pudo guardar. Intenta de nuevo.", "saveMetaCreds") };
   }
 }

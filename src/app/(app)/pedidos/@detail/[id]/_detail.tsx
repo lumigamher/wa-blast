@@ -57,6 +57,7 @@ export function OrderDetail({
   medusaOrderUrl,
   medusaDisplayId,
   comprobanteMediaId,
+  pagoPorVerificar = false,
   contactName,
   phone,
   city,
@@ -76,6 +77,7 @@ export function OrderDetail({
   medusaOrderUrl: string | null;
   medusaDisplayId: number | null;
   comprobanteMediaId: string | null;
+  pagoPorVerificar?: boolean;
   contactName: string | null;
   phone: string | null;
   city: string | null;
@@ -251,6 +253,11 @@ export function OrderDetail({
         {/* Pago */}
         {(paymentMethod || comprobanteMediaId) && (
           <div className="space-y-2">
+            {pagoPorVerificar && (
+              <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+                El cliente dice que ya pagó. Revisa el comprobante contra tu cuenta antes de marcarlo pagado.
+              </p>
+            )}
             <div className="flex items-center gap-2 text-sm">
               {paymentMethod === "contraentrega" ? (
                 <BanknoteIcon className="size-4 text-muted-foreground" />

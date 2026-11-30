@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { buildCsp } from "./src/lib/security/csp";
 
 const nextConfig: NextConfig = {
   // El deploy compila en un directorio aparte y luego lo intercambia, para no
@@ -25,6 +26,8 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "SAMEORIGIN" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "Permissions-Policy", value: "camera=(), geolocation=()" },
+          // CF-11: solo reporta; ver src/lib/security/csp.ts.
+          { key: "Content-Security-Policy-Report-Only", value: buildCsp() },
         ],
       },
     ];

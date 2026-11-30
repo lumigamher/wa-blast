@@ -330,6 +330,13 @@
       "when": 1796000588388,
       "tag": "0046_deep_black_panther",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1796000941022,
+      "tag": "0047_happy_wasp",
+      "breakpoints": true
     }
   ]
 }

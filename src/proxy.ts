@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
 import { safeNext } from "@/lib/auth/next-url";
 
-const PUBLIC_PATHS = ["/login", "/signup", "/verify", "/reset-password", "/api/auth", "/api/webhook", "/api/cron", "/media", "/shots", "/pago-recibido"];
+const PUBLIC_PATHS = ["/login", "/signup", "/verify", "/reset-password", "/api/auth", "/api/webhook", "/api/cron", "/api/csp-report", "/media", "/shots", "/pago-recibido"];
 
 export function isPublicPath(pathname: string): boolean {
   if (pathname === "/") return true;

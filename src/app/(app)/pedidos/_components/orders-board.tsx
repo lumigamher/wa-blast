@@ -46,7 +46,7 @@ const POLL_MS = 20000;
 /** Firma barata del tablero: si no cambió nada, no se reemplaza el estado (ni se re-renderiza). */
 function firmaTablero(d: OrdersBoardData): string {
   const fila = (o: OrderListItem) =>
-    `${o.id}:${o.status}:${o.dispatchedAt?.getTime() ?? ""}:${o.totalCop}:${o.paymentMethod ?? ""}:${o.medusaOrderId ?? ""}:${o.shippingQuoteCop ?? ""}`;
+    `${o.id}:${o.status}:${o.dispatchedAt?.getTime() ?? ""}:${o.totalCop}:${o.paymentMethod ?? ""}:${o.medusaOrderId ?? ""}:${o.shippingQuoteCop ?? ""}:${o.pagoPorVerificar ? 1 : 0}`;
   return [
     ...(["nuevos", "confirmados", "pagados", "despachados"] as const).map((k) => `${k}=${d.columns[k].map(fila).join(",")}`),
     `can=${d.cancelados.map(fila).join(",")}`,
@@ -151,6 +151,12 @@ function OrderCard({
       </div>
       {itemsSummary && (
         <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{itemsSummary}</div>
+      )}
+      {order.pagoPorVerificar && (
+        <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          <CreditCardIcon className="size-3" aria-hidden="true" />
+          Pago por verificar
+        </div>
       )}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="text-sm font-semibold tabular-nums">{formatCop(order.totalCop)}</span>

@@ -10,7 +10,7 @@ const schema = z.object({
 export const registrarPago: AgentTool = {
   name: "registrar_pago",
   description:
-    "Registra el pago de un pedido cuando el cliente confirma que pagó (idealmente tras enviar el comprobante por foto). Enlaza la última imagen como comprobante.",
+    "Registra que el cliente dice que pagó un pedido (idealmente tras mandar el comprobante en foto) y enlaza la última imagen como comprobante. El pago queda POR VERIFICAR: una persona del equipo lo revisa. Dile al cliente que recibiste el comprobante y que el equipo lo confirma en breve; nunca le digas que el pago ya quedó confirmado.",
   paramsSchema: schema,
   jsonSchema: {
     type: "object",
@@ -32,7 +32,7 @@ export const registrarPago: AgentTool = {
     });
 
     if (r.ok) {
-      return { ok: true, data: { orderId: r.orderId } };
+      return { ok: true, data: { orderId: r.orderId, estadoPago: "por verificar por el equipo" } };
     } else {
       return { ok: false, error: r.error };
     }

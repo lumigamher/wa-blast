@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { makeTestDb } from "@/lib/db/test-db";
 import { organization, organizationSettings } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
-import { getOrgSettings, saveMetaCreds, stampMetaVerified } from "./settings";
+import { MetaPhoneIdEnUso, getOrgSettings, saveMetaCreds, stampMetaVerified } from "./settings";
 
 const now = new Date();
 
@@ -59,3 +59,29 @@ describe("stampMetaVerified", () => {
     expect((await getOrgSettings(db as never, "o1")).metaVerifiedAt).toBeInstanceOf(Date);
   });
 });
+
+describe("saveMetaCreds · número de Meta único (CF-4)", () => {
+  it("rechaza un Phone number ID que ya usa otra org y deja la suya intacta", async () => {
+    const db = seed();
+    db.insert(organization).values({ id: "o2", name: "O2", slug: "o2", createdAt: now }).run();
+    db.insert(organizationSettings).values({ orgId: "o2", updatedAt: now }).run();
+    await saveMetaCreds(db as never, "o1", { metaPhoneId: "123", metaWabaId: "w", metaAppId: "a" });
+    await expect(
+      saveMetaCreds(db as never, "o2", { metaPhoneId: "123", metaWabaId: "w2", metaAppId: "a2" }),
+    ).rejects.toBeInstanceOf(MetaPhoneIdEnUso);
+    const o2 = await getOrgSettings(db as never, "o2");
+    expect(o2.metaPhoneId).toBeNull();
+    // La misma org puede volver a guardar su propio número.
+    await saveMetaCreds(db as never, "o1", { metaPhoneId: "123", metaWabaId: "w3", metaAppId: "a" });
+  });
+
+  it("el índice único frena el duplicado aunque se salte la validación", () => {
+    const db = seed();
+    db.insert(organization).values({ id: "o2", name: "O2", slug: "o2", createdAt: now }).run();
+    db.update(organizationSettings).set({ metaPhoneId: "999" }).where(eq(organizationSettings.orgId, "o1")).run();
+    expect(() =>
+      db.insert(organizationSettings).values({ orgId: "o2", metaPhoneId: "999", updatedAt: now }).run(),
+    ).toThrow();
+  });
+});
+

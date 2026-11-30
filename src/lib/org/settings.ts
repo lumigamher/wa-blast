@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import type { DB } from "@/lib/db/client";
 import { organizationSettings } from "@/lib/db/schema";
@@ -56,6 +56,14 @@ export async function getOrgSettings(db: DB, orgId: string): Promise<DecryptedSe
   };
 }
 
+/** Ese número de WhatsApp ya está conectado a otra organización. */
+export class MetaPhoneIdEnUso extends Error {
+  constructor() {
+    super("Ese número de WhatsApp (Phone number ID) ya está conectado a otra organización.");
+    this.name = "MetaPhoneIdEnUso";
+  }
+}
+
 export async function saveMetaCreds(
   db: DB,
   orgId: string,
@@ -81,7 +89,19 @@ export async function saveMetaCreds(
   if (input.metaVerifyToken) {
     update.metaVerifyToken = input.metaVerifyToken;
   }
-  await db.update(organizationSettings).set(update).where(eq(organizationSettings.orgId, orgId));
+  const [otra] = await db
+    .select({ orgId: organizationSettings.orgId })
+    .from(organizationSettings)
+    .where(and(eq(organizationSettings.metaPhoneId, input.metaPhoneId), ne(organizationSettings.orgId, orgId)))
+    .limit(1);
+  if (otra) throw new MetaPhoneIdEnUso();
+  try {
+    await db.update(organizationSettings).set(update).where(eq(organizationSettings.orgId, orgId));
+  } catch (e) {
+    // Carrera con otra org guardando el mismo número: lo frena el índice único.
+    if ((e as { code?: string } | null)?.code === "SQLITE_CONSTRAINT_UNIQUE") throw new MetaPhoneIdEnUso();
+    throw e;
+  }
 }
 
 export async function saveForwardUrl(db: DB, orgId: string, url: string | null) {

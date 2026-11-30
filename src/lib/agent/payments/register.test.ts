@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
-import { organization, conversations, contacts, orders, messages } from "@/lib/db/schema";
+import { organization, conversations, contacts, orders, messages, conversationNotes } from "@/lib/db/schema";
 import { registrarPago } from "./register";
 
 async function seed(db: ReturnType<typeof makeTestDb>["db"]) {
@@ -39,7 +39,7 @@ async function seed(db: ReturnType<typeof makeTestDb>["db"]) {
 }
 
 describe("registrarPago", () => {
-  it("registers payment with comprobante media", async () => {
+  it("deja el pago por verificar con el comprobante y una nota para el equipo (AG-8)", async () => {
     const { db } = makeTestDb();
     await seed(db);
     const mediaId = "media123";
@@ -62,9 +62,24 @@ describe("registrarPago", () => {
     if (!result.ok) throw new Error("Expected ok: true");
     expect(result.orderId).toBe("ord1");
     const updated = await db.select().from(orders);
-    expect(updated[0].status).toBe("pagado");
+    expect(updated[0].status).toBe("confirmado");
+    expect(updated[0].pagoReportadoAt).toBeInstanceOf(Date);
     expect(updated[0].paymentMethod).toBe("Nequi");
     expect(updated[0].comprobanteMediaId).toBe(mediaId);
+    const notas = await db.select().from(conversationNotes);
+    expect(notas).toHaveLength(1);
+    expect(notas[0].body).toContain("Revísalo y márcalo pagado en Pedidos");
+  });
+
+  it("un pedido ya pagado o cancelado no se toca", async () => {
+    const { db } = makeTestDb();
+    await seed(db);
+    await db.update(orders).set({ status: "cancelado" });
+    const r = await registrarPago(db, { orgId: "o1", conversationId: "c1", orderId: "ord1", medioDePago: "Nequi" });
+    expect(r).toEqual({ ok: false, error: "Ese pedido está cancelado" });
+    const [o] = await db.select().from(orders);
+    expect(o.status).toBe("cancelado");
+    expect(o.pagoReportadoAt).toBeNull();
   });
 
   it("no pending order returns error", async () => {
@@ -106,7 +121,7 @@ describe("registrarPago", () => {
     const ord1 = (await db.select().from(orders).where(eq(orders.id, "ord1")))[0];
     const ord2 = (await db.select().from(orders).where(eq(orders.id, "ord2")))[0];
     expect(ord1.status).toBe("pendiente");
-    expect(ord2.status).toBe("pagado");
+    expect(ord2.status).toBe("confirmado");
   });
   it("con orderId de otra org o de otra conversación: error y pedido intacto", async () => {
     const { db } = makeTestDb();

@@ -1,0 +1,2 @@
+ALTER TABLE `orders` ADD `pago_reportado_at` integer;--> statement-breakpoint
+CREATE UNIQUE INDEX `organization_settings_meta_phone_id_unique` ON `organization_settings` (`meta_phone_id`) WHERE "organization_settings"."meta_phone_id" is not null;
